@@ -1,0 +1,6 @@
+{
+  "name": "Wilderness Hunter",
+  "description": "An open-world 3D first-person hunting simulator featuring 20 articulated wildlife species, realistic ballistics, ragdoll physics, dynamic weather, tracking, a hunting smartphone, and an interactive taxidermy lodge.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

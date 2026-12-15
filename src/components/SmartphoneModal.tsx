@@ -1,0 +1,984 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Map as MapIcon,
+  Target,
+  CloudSun,
+  BookOpen,
+  Backpack,
+  BarChart3,
+  X,
+  Wind,
+  CheckCircle2,
+  Settings as SettingsIcon,
+  Navigation,
+  MapPin,
+  ZoomIn,
+  ZoomOut,
+  Crosshair,
+} from 'lucide-react';
+import { ITEM_MAP } from '../data/equipment';
+import { OUTPOST_LOCATIONS, WORLD_REGIONS } from '../data/missions';
+import { SPECIES_GUIDE_NOTES, SPECIES_LIST, SPECIES_MAP } from '../data/species';
+import { GraphicsSettings, SavedGameState, WeatherCondition, WeatherState } from '../types/game';
+
+interface SmartphoneModalProps {
+  gameState: SavedGameState;
+  weather: WeatherState;
+  playerPos: { x: number; z: number; yaw: number };
+  activeAnimals: { id: string; speciesId: string; x: number; z: number }[];
+  onClose: () => void;
+  onSetActiveMission: (missionId: string) => void;
+  onOpenFullInventory: () => void;
+  onChangeWeather: (cond: WeatherCondition) => void;
+  onUpdateSettings: (next: GraphicsSettings) => void;
+  onFastTravel: (outpostId: string) => void;
+}
+
+type PhoneApp = 'home' | 'missions' | 'map' | 'weather' | 'journal' | 'inventory' | 'stats' | 'settings';
+
+export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
+  gameState,
+  weather,
+  playerPos,
+  activeAnimals,
+  onClose,
+  onSetActiveMission,
+  onOpenFullInventory,
+  onChangeWeather,
+  onUpdateSettings,
+  onFastTravel,
+}) => {
+  const [app, setApp] = useState<PhoneApp>('missions');
+  const [journalTab, setJournalTab] = useState<'species' | 'harvests' | 'sightings'>('species');
+  const [rarityFilter, setRarityFilter] = useState<'All' | 'Common' | 'Uncommon' | 'Rare'>('All');
+  const [mapZoom, setMapZoom] = useState(1.25);
+  const [mapPan, setMapPan] = useState<{ x: number; y: number }>({ x: 160, y: 160 });
+  const [isDraggingMap, setIsDraggingMap] = useState(false);
+  const dragStartRef = useRef<{ clientX: number; clientY: number; panX: number; panY: number } | null>(null);
+  const dragMovedRef = useRef(false);
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = mapContainerRef.current;
+    if (!el || app !== 'map') return;
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.25 : -0.25;
+      setMapZoom((prevZoom) => {
+        const nextZ = Math.max(1, Math.min(4, Number((prevZoom + delta).toFixed(2))));
+        const half = 160 / nextZ;
+        setMapPan((prevPan) => ({
+          x: Math.max(half, Math.min(320 - half, prevPan.x)),
+          y: Math.max(half, Math.min(320 - half, prevPan.y)),
+        }));
+        return nextZ;
+      });
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [app]);
+
+  const formatTime = (mins: number) => {
+    const m = Math.floor(mins) % 1440;
+    return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  };
+
+  // Map coords helper (-560..560 -> 0..320 SVG)
+  const toSvg = (wx: number, wz: number): [number, number] => [
+    ((wx + 560) / 1120) * 320,
+    ((wz + 560) / 1120) * 320,
+  ];
+  const [px, pz] = toSvg(playerPos.x, playerPos.z);
+
+  const vbSize = 320 / mapZoom;
+  const halfVb = vbSize / 2;
+  const clampedCx = Math.max(halfVb, Math.min(320 - halfVb, mapPan.x));
+  const clampedCy = Math.max(halfVb, Math.min(320 - halfVb, mapPan.y));
+  const vbX = clampedCx - halfVb;
+  const vbY = clampedCy - halfVb;
+  const invMarkerScale = 1 / Math.pow(mapZoom, 0.55);
+
+  const clampPanForZoom = (x: number, y: number, zoom: number) => {
+    const half = 160 / zoom;
+    return {
+      x: Math.max(half, Math.min(320 - half, x)),
+      y: Math.max(half, Math.min(320 - half, y)),
+    };
+  };
+
+  const adjustZoom = (nextZoom: number) => {
+    const z = Math.max(1, Math.min(4, Number(nextZoom.toFixed(2))));
+    setMapZoom(z);
+    setMapPan((prev) => clampPanForZoom(prev.x, prev.y, z));
+  };
+
+  const riverPathD = Array.from({ length: 20 }, (_, i) => {
+    const wx = -420 + (i / 19) * 800;
+    const wz = 128 + Math.sin(wx * 0.014) * 38 + Math.cos(wx * 0.007) * 22;
+    const [sx, sz] = toSvg(wx, wz);
+    return `${i === 0 ? 'M' : 'L'} ${sx.toFixed(1)} ${sz.toFixed(1)}`;
+  }).join(' ');
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-end pr-6 md:pr-14 pointer-events-none">
+      {/* Rugged Outdoor Smartphone Chassis */}
+      <div className="w-[390px] max-w-[94vw] h-[640px] max-h-[90vh] bg-[#121614] border-4 border-[#272f29] rounded-[30px] shadow-2xl flex flex-col overflow-hidden pointer-events-auto">
+        {/* Top Phone Bezel / Status Bar */}
+        <div className="flex items-center justify-between px-5 py-2.5 bg-[#0b0e0c] border-b border-white/10 text-xs">
+          <span className="font-mono-tabular font-semibold text-stone-200">
+            {formatTime(gameState.timeOfDayMinutes)}
+          </span>
+          <span className="text-[11px] font-medium text-amber-400">Silverpine OS</span>
+          <button
+            onClick={onClose}
+            className="p-1 text-stone-400 hover:text-white transition-colors cursor-pointer"
+            title="Close Phone (H)"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* App Navigation Strip */}
+        <div className="grid grid-cols-7 bg-[#161c18] border-b border-white/10 px-1 py-1.5 gap-0.5">
+          {[
+            { id: 'missions' as const, icon: Target, label: 'Tasks' },
+            { id: 'map' as const, icon: MapIcon, label: 'Map' },
+            { id: 'weather' as const, icon: CloudSun, label: 'Weather' },
+            { id: 'journal' as const, icon: BookOpen, label: 'Journal' },
+            { id: 'inventory' as const, icon: Backpack, label: 'Gear' },
+            { id: 'stats' as const, icon: BarChart3, label: 'Stats' },
+            { id: 'settings' as const, icon: SettingsIcon, label: 'Setup' },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = app === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setApp(item.id)}
+                className={`flex flex-col items-center justify-center py-1.5 rounded-lg text-[10px] transition-colors cursor-pointer ${
+                  active ? 'bg-amber-600/25 text-amber-300' : 'text-stone-400 hover:text-stone-200'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5 mb-0.5" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* App Viewport */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-[#121814]">
+          {/* 1. MISSIONS APP */}
+          {app === 'missions' && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-lg tracking-wide text-white">Active Contracts</h3>
+                <span className="text-xs font-mono-tabular text-amber-400">
+                  {gameState.missions.filter((m) => m.completed).length}/{gameState.missions.length} Done
+                </span>
+              </div>
+              {gameState.missions.map((m) => (
+                <div
+                  key={m.id}
+                  className={`p-3 border rounded-lg ${
+                    m.completed
+                      ? 'bg-emerald-950/25 border-emerald-700/35'
+                      : m.active
+                      ? 'bg-[#1a241d] border-amber-500/50'
+                      : 'bg-[#151c17] border-white/10'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] text-stone-400">
+                        {m.category} · {m.giver}
+                      </div>
+                      <div className="text-sm font-semibold text-white mt-0.5">{m.title}</div>
+                    </div>
+                    {m.completed ? (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                    ) : (
+                      !m.active && (
+                        <button
+                          onClick={() => onSetActiveMission(m.id)}
+                          className="px-2 py-1 text-[11px] bg-amber-600/20 hover:bg-amber-600/40 text-amber-300 border border-amber-500/40 rounded cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          Track
+                        </button>
+                      )
+                    )}
+                  </div>
+                  <p className="text-xs text-stone-300 mt-1.5 leading-relaxed">{m.description}</p>
+                  <div className="mt-2.5 space-y-1.5">
+                    {m.objectives.map((obj) => (
+                      <div key={obj.id} className="text-xs flex items-center justify-between gap-2">
+                        <span
+                          className={
+                            obj.currentCount >= obj.requiredCount
+                              ? 'text-emerald-300 line-through'
+                              : 'text-stone-200'
+                          }
+                        >
+                          {obj.description}
+                        </span>
+                        <span className="font-mono-tabular text-amber-300 shrink-0">
+                          {Math.min(obj.currentCount, obj.requiredCount)}/{obj.requiredCount}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-2.5 pt-2 border-t border-white/10 flex items-center justify-between text-[11px] text-stone-400 font-mono-tabular">
+                    <span>Reward: ${m.rewardCash}</span>
+                    <span>+{m.rewardXp} XP</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* 2. TOPOGRAPHIC MAP & QUICK TRAVEL APP */}
+          {app === 'map' && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-lg tracking-wide text-white">Silverpine Reserve</h3>
+                <div className="flex items-center gap-1">
+                  <span className="text-[11px] font-mono-tabular text-stone-400 mr-1">
+                    {Math.round(playerPos.x)}, {Math.round(playerPos.z)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => adjustZoom(mapZoom - 0.35)}
+                    className="p-1 rounded bg-[#18211b] border border-white/10 text-stone-300 hover:text-white cursor-pointer"
+                    title="Zoom Out"
+                  >
+                    <ZoomOut className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => adjustZoom(mapZoom + 0.35)}
+                    className="p-1 rounded bg-[#18211b] border border-white/10 text-stone-300 hover:text-white cursor-pointer"
+                    title="Zoom In"
+                  >
+                    <ZoomIn className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMapPan(clampPanForZoom(px, pz, mapZoom))}
+                    className="p-1 rounded bg-[#18211b] border border-white/10 text-amber-300 hover:text-amber-200 cursor-pointer"
+                    title="Center on Player"
+                  >
+                    <Crosshair className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+              <div
+                ref={mapContainerRef}
+                className={`relative border border-white/15 bg-[#1b291e] rounded-lg overflow-hidden touch-none select-none ${
+                  isDraggingMap ? 'cursor-grabbing' : 'cursor-grab'
+                }`}
+                onPointerDown={(e) => {
+                  if (e.button !== 0) return;
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  dragStartRef.current = {
+                    clientX: e.clientX,
+                    clientY: e.clientY,
+                    panX: clampedCx,
+                    panY: clampedCy,
+                  };
+                  dragMovedRef.current = false;
+                  setIsDraggingMap(true);
+                }}
+                onPointerMove={(e) => {
+                  const start = dragStartRef.current;
+                  if (!start) return;
+                  const dxPx = e.clientX - start.clientX;
+                  const dyPx = e.clientY - start.clientY;
+                  if (Math.hypot(dxPx, dyPx) > 4) {
+                    dragMovedRef.current = true;
+                  }
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const unitsPerPx = vbSize / Math.max(1, rect.width);
+                  setMapPan(
+                    clampPanForZoom(
+                      start.panX - dxPx * unitsPerPx,
+                      start.panY - dyPx * unitsPerPx,
+                      mapZoom
+                    )
+                  );
+                }}
+                onPointerUp={() => {
+                  dragStartRef.current = null;
+                  setIsDraggingMap(false);
+                }}
+                onPointerCancel={() => {
+                  dragStartRef.current = null;
+                  setIsDraggingMap(false);
+                }}
+              >
+                <svg
+                  viewBox={`${vbX.toFixed(2)} ${vbY.toFixed(2)} ${vbSize.toFixed(2)} ${vbSize.toFixed(2)}`}
+                  className="w-full h-auto block"
+                >
+                  {/* Topo background */}
+                  <rect width="320" height="320" fill="#1b291e" />
+                  {/* Frostpeak Heights (NW Snow Ridge) */}
+                  <circle cx={toSvg(-275, -275)[0]} cy={toSvg(-275, -275)[1]} r="42" fill="#2e393a" />
+                  <circle cx={toSvg(-275, -275)[0]} cy={toSvg(-275, -275)[1]} r="22" fill="#637074" />
+                  {/* Cragstone Ridge elevation */}
+                  <circle cx={toSvg(215, 215)[0]} cy={toSvg(215, 215)[1]} r="50" fill="#2c352d" />
+                  <circle cx={toSvg(215, 215)[0]} cy={toSvg(215, 215)[1]} r="28" fill="#414a42" />
+                  {/* Whispering Pines */}
+                  <circle cx={toSvg(-195, -125)[0]} cy={toSvg(-195, -125)[1]} r="44" fill="#152418" />
+                  {/* Ashwood Marsh */}
+                  <circle cx={toSvg(25, -315)[0]} cy={toSvg(25, -315)[1]} r="34" fill="#213834" />
+                  {/* Heron Lake & Duckponds */}
+                  <ellipse cx={toSvg(175, -145)[0]} cy={toSvg(175, -145)[1]} rx="32" ry="25" fill="#1d495c" />
+                  <circle cx={toSvg(-58, -58)[0]} cy={toSvg(-58, -58)[1]} r="8" fill="#22546a" />
+                  <circle cx={toSvg(58, 52)[0]} cy={toSvg(58, 52)[1]} r="8" fill="#22546a" />
+                  {/* Mossbrook River */}
+                  <path d={riverPathD} stroke="#23576d" strokeWidth="5.5" fill="none" />
+
+                  {/* Regions */}
+                  {WORLD_REGIONS.map((reg) => {
+                    const [rx, rz] = toSvg(reg.centerX, reg.centerZ);
+                    const disc = gameState.discoveredRegions.includes(reg.id);
+                    return (
+                      <g key={reg.id}>
+                        <circle
+                          cx={rx}
+                          cy={rz}
+                          r={(reg.radius / 1120) * 320}
+                          fill="none"
+                          stroke={disc ? 'rgba(245,158,11,0.35)' : 'rgba(255,255,255,0.12)'}
+                          strokeWidth={1 * invMarkerScale}
+                          strokeDasharray={`${3 * invMarkerScale} ${3 * invMarkerScale}`}
+                        />
+                        <text
+                          x={rx}
+                          y={rz - 6 * invMarkerScale}
+                          textAnchor="middle"
+                          fontSize={7.8 * invMarkerScale}
+                          fill={disc ? '#f3e8d2' : '#7a877d'}
+                          fontWeight="600"
+                        >
+                          {reg.name}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* Quick Travel Outpost Markers (clickable when not dragging) */}
+                  {OUTPOST_LOCATIONS.map((op) => {
+                    const [ox, oz] = toSvg(op.x, op.z);
+                    const size = 9 * invMarkerScale;
+                    return (
+                      <g
+                        key={op.id}
+                        className="cursor-pointer"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!dragMovedRef.current) onFastTravel(op.id);
+                        }}
+                      >
+                        <title>Quick Travel: {op.name}</title>
+                        <rect
+                          x={ox - size / 2}
+                          y={oz - size / 2}
+                          width={size}
+                          height={size}
+                          rx={1.5 * invMarkerScale}
+                          fill={op.id === 'outpost_lodge' ? '#f59e0b' : '#10b981'}
+                          stroke="#0b0e0c"
+                          strokeWidth={1.2 * invMarkerScale}
+                        />
+                      </g>
+                    );
+                  })}
+
+                  {/* Logged Sightings */}
+                  {gameState.sightings.slice(-16).map((s) => {
+                    const [sx, sz] = toSvg(s.x, s.z);
+                    return <circle key={s.id} cx={sx} cy={sz} r={2.3 * invMarkerScale} fill="#38bdf8" />;
+                  })}
+
+                  {/* Player Position & Heading */}
+                  <g
+                    transform={`translate(${px}, ${pz}) rotate(${(-playerPos.yaw * 180) / Math.PI}) scale(${invMarkerScale})`}
+                  >
+                    <polygon points="0,-7 5,5 0,2 -5,5" fill="#ef4444" stroke="#ffffff" strokeWidth="1" />
+                  </g>
+                </svg>
+                <div className="absolute bottom-1.5 right-2 px-1.5 py-0.5 rounded bg-black/55 text-[10px] font-mono-tabular text-stone-200 pointer-events-none">
+                  {mapZoom.toFixed(1)}x
+                </div>
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-stone-400">
+                <span>Drag to pan · Wheel to zoom · Squares travel</span>
+                <span className="font-mono-tabular">{activeAnimals.length} Wildlife</span>
+              </div>
+
+              {/* Quick Travel Outposts List */}
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-stone-400">
+                  <Navigation className="h-3 w-3 text-emerald-400" />
+                  <span>Quick Travel Outposts (All Have Shop &amp; Rest)</span>
+                </div>
+                {OUTPOST_LOCATIONS.map((op) => (
+                  <div
+                    key={op.id}
+                    className="p-2.5 bg-[#161e18] border border-white/10 rounded-lg flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                        <MapPin className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                        <span className="truncate">{op.name}</span>
+                      </div>
+                      <div className="text-[11px] text-stone-400 mt-0.5 leading-snug">{op.description}</div>
+                    </div>
+                    <button
+                      onClick={() => onFastTravel(op.id)}
+                      className="px-2.5 py-1.5 text-[11px] font-medium bg-emerald-700/35 hover:bg-emerald-600/50 text-emerald-200 border border-emerald-500/40 rounded cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Travel
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 3. WEATHER APP */}
+          {app === 'weather' && (
+            <div className="space-y-3">
+              <h3 className="font-display text-lg tracking-wide text-white">Field Meteorology</h3>
+              <div className="p-4 bg-[#19231c] border border-white/10 rounded-lg">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-2xl font-bold font-mono-tabular text-white">
+                      {weather.temperatureC}°C
+                    </div>
+                    <div className="text-xs capitalize text-amber-300 mt-0.5">{weather.condition}</div>
+                  </div>
+                  <div className="text-right text-xs text-stone-300 space-y-1 font-mono-tabular">
+                    <div>Humidity: {weather.humidityPct}%</div>
+                    <div>Visibility: {weather.visibilityM} m</div>
+                  </div>
+                </div>
+                <div className="mt-4 pt-3 border-t border-white/10 flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-2 text-sky-300">
+                    <Wind className="h-4 w-4" />
+                    <span>Wind {weather.windSpeedMs.toFixed(1)} m/s</span>
+                  </div>
+                  <span className="font-mono-tabular text-stone-300">
+                    Blowing {Math.round(weather.windDirectionDeg)}°
+                  </span>
+                </div>
+              </div>
+
+              <div className="p-3 bg-[#151c17] border border-white/10 rounded-lg text-xs text-stone-300 leading-relaxed">
+                <div className="font-semibold text-white mb-1">Hunting Advisory</div>
+                {weather.condition === 'fog' || weather.condition === 'storm'
+                  ? 'Low visibility masks your silhouette—ideal for stalking close with a shotgun or bow-range shots, though scent carries fast in high winds.'
+                  : 'Clear conditions maximize long-range glassing across Heron Lake and Cragstone Ridge. Stay upwind of feeding herds.'}
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] text-stone-400">Simulate Weather Front</div>
+                <div className="grid grid-cols-5 gap-1">
+                  {(['clear', 'cloudy', 'fog', 'rain', 'storm'] as WeatherCondition[]).map((c) => (
+                    <button
+                      key={c}
+                      onClick={() => onChangeWeather(c)}
+                      className={`py-1.5 text-[11px] capitalize rounded border cursor-pointer ${
+                        weather.condition === c
+                          ? 'bg-amber-600/30 border-amber-500 text-amber-200'
+                          : 'bg-[#171f19] border-white/10 text-stone-300 hover:text-white'
+                      }`}
+                    >
+                      {c}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 4. HUNTING JOURNAL APP */}
+          {app === 'journal' && (
+            <div className="space-y-3">
+              <div className="flex gap-1 bg-[#171e19] p-1 rounded-lg">
+                {(['species', 'harvests', 'sightings'] as const).map((t) => (
+                  <button
+                    key={t}
+                    onClick={() => setJournalTab(t)}
+                    className={`flex-1 py-1.5 text-xs capitalize rounded cursor-pointer ${
+                      journalTab === t ? 'bg-amber-600/30 text-amber-200 font-medium' : 'text-stone-400'
+                    }`}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+
+              {journalTab === 'species' && (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-4 gap-1 bg-[#161d18] p-1 rounded border border-white/10">
+                    {(['All', 'Common', 'Uncommon', 'Rare'] as const).map((rf) => (
+                      <button
+                        key={rf}
+                        onClick={() => setRarityFilter(rf)}
+                        className={`py-1 text-[11px] rounded cursor-pointer transition-colors ${
+                          rarityFilter === rf
+                            ? 'bg-amber-600/35 text-amber-200 font-semibold'
+                            : 'text-stone-400 hover:text-stone-200'
+                        }`}
+                      >
+                        {rf}
+                      </button>
+                    ))}
+                  </div>
+                  {SPECIES_LIST.filter(
+                    (s) => rarityFilter === 'All' || SPECIES_GUIDE_NOTES[s.id].rarity === rarityFilter
+                  ).map((s) => {
+                    const discovered = gameState.stats.speciesDiscovered.includes(s.id);
+                    const note = SPECIES_GUIDE_NOTES[s.id];
+                    const rarityColor =
+                      note.rarity === 'Rare'
+                        ? 'text-amber-300 border-amber-500/40 bg-amber-950/35'
+                        : note.rarity === 'Uncommon'
+                        ? 'text-sky-300 border-sky-500/35 bg-sky-950/30'
+                        : 'text-emerald-300 border-emerald-500/30 bg-emerald-950/25';
+                    return (
+                      <div key={s.id} className="p-2.5 bg-[#171f19] border border-white/10 rounded-lg space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-semibold text-white truncate">{s.name}</span>
+                            <span className={`px-1.5 py-0.5 text-[10px] border rounded ${rarityColor}`}>
+                              {note.rarity}
+                            </span>
+                          </div>
+                          <span className={`shrink-0 text-[11px] ${discovered ? 'text-emerald-400 font-medium' : 'text-stone-500'}`}>
+                            {discovered ? 'Harvested' : `Class ${s.classLevel}`}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-amber-200/90 leading-snug">
+                          <span className="text-stone-400">Where: </span>
+                          {note.specialLocation}
+                        </div>
+                        <div className="text-[11px] text-stone-300 leading-snug">
+                          <span className="text-stone-400">Tip: </span>
+                          {note.tip}
+                        </div>
+                        <div className="flex items-center justify-between text-[10px] text-stone-400 font-mono-tabular pt-0.5 border-t border-white/5">
+                          <span>Peak: {String(s.peakActivityHours[0]).padStart(2, '0')}:00–{String(s.peakActivityHours[1]).padStart(2, '0')}:00</span>
+                          <span>{s.weightKgRange[0]}–{s.weightKgRange[1]} kg</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {journalTab === 'harvests' && (
+                <div className="space-y-2">
+                  {gameState.harvestHistory.length === 0 ? (
+                    <div className="text-xs text-stone-400 py-8 text-center">No harvests recorded yet.</div>
+                  ) : (
+                    gameState.harvestHistory.slice(0, 20).map((h) => (
+                      <div key={h.id} className="p-2.5 bg-[#171f19] border border-white/10 rounded-lg text-xs">
+                        <div className="flex items-center justify-between font-semibold text-white">
+                          <span>
+                            {h.speciesName} ({h.gender})
+                          </span>
+                          <span className="text-amber-400 font-mono-tabular">
+                            {h.trophyMedal} · {h.trophyScore}
+                          </span>
+                        </div>
+                        <div className="text-stone-400 mt-0.5">
+                          {h.weightKg} kg · {h.furName} · {h.regionName}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+
+              {journalTab === 'sightings' && (
+                <div className="space-y-2">
+                  {gameState.sightings.length === 0 ? (
+                    <div className="text-xs text-stone-400 py-8 text-center">
+                      Spot animals with Binoculars or Camera to log sightings.
+                    </div>
+                  ) : (
+                    gameState.sightings
+                      .slice()
+                      .reverse()
+                      .slice(0, 20)
+                      .map((s) => (
+                        <div key={s.id} className="p-2.5 bg-[#171f19] border border-white/10 rounded-lg text-xs flex justify-between">
+                          <span className="text-white font-medium">{SPECIES_MAP[s.speciesId].name}</span>
+                          <span className="text-stone-400 font-mono-tabular">
+                            {s.regionName} · {s.timestamp}
+                          </span>
+                        </div>
+                      ))
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 5. INVENTORY QUICK APP */}
+          {app === 'inventory' && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-lg tracking-wide text-white">Carried Gear</h3>
+                <button
+                  onClick={onOpenFullInventory}
+                  className="px-3 py-1 text-xs bg-amber-600 text-white rounded hover:bg-amber-500 cursor-pointer"
+                >
+                  Customize Hotbar
+                </button>
+              </div>
+              <div className="space-y-1.5">
+                {gameState.inventory.map((entry) => {
+                  const item = ITEM_MAP[entry.itemId];
+                  if (!item) return null;
+                  return (
+                    <div
+                      key={entry.itemId}
+                      className="p-2.5 bg-[#171f19] border border-white/10 rounded-lg flex items-center justify-between text-xs"
+                    >
+                      <div>
+                        <div className="font-medium text-white">{item.name}</div>
+                        <div className="text-[11px] text-stone-400 capitalize">{item.category}</div>
+                      </div>
+                      <span className="font-mono-tabular text-amber-300">x{entry.quantity}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 6. STATISTICS APP */}
+          {app === 'stats' && (
+            <div className="space-y-3">
+              <h3 className="font-display text-lg tracking-wide text-white">Hunter Career</h3>
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  ['Total Harvests', gameState.stats.totalHarvests],
+                  ['Money Earned', `$${gameState.stats.moneyEarned.toLocaleString()}`],
+                  ['Distance Travelled', `${(gameState.stats.distanceTravelledM / 1000).toFixed(2)} km`],
+                  ['Species Harvested', `${gameState.stats.speciesDiscovered.length} / 20`],
+                  ['Shots Fired', gameState.stats.shotsFired],
+                  ['Vital Hits', gameState.stats.vitalHits],
+                  ['Tracks Inspected', gameState.stats.tracksInspected],
+                  ['Saved Trophies', `${gameState.savedAnimals.length} / 10`],
+                ].map(([label, val]) => (
+                  <div key={String(label)} className="p-3 bg-[#171f19] border border-white/10 rounded-lg">
+                    <div className="text-[11px] text-stone-400">{label}</div>
+                    <div className="text-base font-bold font-mono-tabular text-white mt-0.5">{val}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 7. FIELD SETTINGS APP */}
+          {app === 'settings' && (
+            <div className="space-y-3.5 text-xs">
+              <h3 className="font-display text-lg tracking-wide text-white">Device & Field Settings</h3>
+
+              <div className="p-3 bg-[#171f19] border border-white/10 rounded-lg space-y-3">
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-stone-300">
+                    <span>Master Audio Volume</span>
+                    <span className="font-mono-tabular text-amber-300">
+                      {Math.round(gameState.settings.masterVolume * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={gameState.settings.masterVolume}
+                    onChange={(e) =>
+                      onUpdateSettings({ ...gameState.settings, masterVolume: Number(e.target.value) })
+                    }
+                    className="w-full accent-amber-500"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-stone-300">
+                    <span>Wilderness Ambience</span>
+                    <span className="font-mono-tabular text-amber-300">
+                      {Math.round(gameState.settings.ambientVolume * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={gameState.settings.ambientVolume}
+                    onChange={(e) =>
+                      onUpdateSettings({ ...gameState.settings, ambientVolume: Number(e.target.value) })
+                    }
+                    className="w-full accent-amber-500"
+                  />
+                </label>
+              </div>
+
+              <div className="p-3 bg-[#171f19] border border-white/10 rounded-lg space-y-3">
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-stone-300">
+                    <span>Look Sensitivity</span>
+                    <span className="font-mono-tabular text-amber-300">
+                      {gameState.settings.mouseSensitivity.toFixed(1)}x
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.3}
+                    max={2.0}
+                    step={0.1}
+                    value={gameState.settings.mouseSensitivity}
+                    onChange={(e) =>
+                      onUpdateSettings({ ...gameState.settings, mouseSensitivity: Number(e.target.value) })
+                    }
+                    className="w-full accent-amber-500"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-stone-300">
+                    <span>ADS / Scope Sensitivity</span>
+                    <span className="font-mono-tabular text-amber-300">
+                      {(gameState.settings.adsSensitivity ?? 0.65).toFixed(2)}x
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.2}
+                    max={1.5}
+                    step={0.05}
+                    value={gameState.settings.adsSensitivity ?? 0.65}
+                    onChange={(e) =>
+                      onUpdateSettings({ ...gameState.settings, adsSensitivity: Number(e.target.value) })
+                    }
+                    className="w-full accent-amber-500"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-stone-300">
+                    <span>Field of View (FOV)</span>
+                    <span className="font-mono-tabular text-amber-300">{gameState.settings.fov}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={60}
+                    max={95}
+                    step={1}
+                    value={gameState.settings.fov}
+                    onChange={(e) => onUpdateSettings({ ...gameState.settings, fov: Number(e.target.value) })}
+                    className="w-full accent-amber-500"
+                  />
+                </label>
+              </div>
+
+              <div className="p-3 bg-[#171f19] border border-white/10 rounded-lg space-y-2.5">
+                <div className="text-stone-300 font-medium">Graphics Quality</div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(['low', 'medium', 'high', 'ultra'] as GraphicsSettings['quality'][]).map((q) => {
+                    const presetMap: Record<GraphicsSettings['quality'], Partial<GraphicsSettings>> = {
+                      low: {
+                        quality: 'low',
+                        resolutionScale: 0.75,
+                        shadows: false,
+                        shadowQuality: 'off',
+                        foliageDensity: 'low',
+                        waterQuality: 'simple',
+                        atmosphericLighting: 'standard',
+                        anisotropy: 1,
+                        drawDistance: 105,
+                      },
+                      medium: {
+                        quality: 'medium',
+                        resolutionScale: 0.9,
+                        shadows: true,
+                        shadowQuality: 'medium',
+                        foliageDensity: 'medium',
+                        waterQuality: 'reflective',
+                        atmosphericLighting: 'enhanced',
+                        anisotropy: 4,
+                        drawDistance: 145,
+                      },
+                      high: {
+                        quality: 'high',
+                        resolutionScale: 1.0,
+                        shadows: true,
+                        shadowQuality: 'high',
+                        foliageDensity: 'high',
+                        waterQuality: 'reflective',
+                        atmosphericLighting: 'enhanced',
+                        anisotropy: 8,
+                        drawDistance: 190,
+                      },
+                      ultra: {
+                        quality: 'ultra',
+                        resolutionScale: 1.15,
+                        shadows: true,
+                        shadowQuality: 'ultra',
+                        foliageDensity: 'ultra',
+                        waterQuality: 'reflective',
+                        atmosphericLighting: 'cinematic',
+                        anisotropy: 16,
+                        drawDistance: 245,
+                      },
+                    };
+                    return (
+                      <button
+                        key={q}
+                        onClick={() => onUpdateSettings({ ...gameState.settings, ...presetMap[q] })}
+                        className={`py-1.5 capitalize rounded border cursor-pointer ${
+                          gameState.settings.quality === q
+                            ? 'bg-amber-600/35 border-amber-500 text-amber-200 font-semibold'
+                            : 'bg-[#121814] border-white/10 text-stone-300'
+                        }`}
+                      >
+                        {q}
+                      </button>
+                    );
+                  })}
+                </div>
+                <label className="block space-y-1 pt-1">
+                  <div className="flex justify-between text-stone-300">
+                    <span>View Distance</span>
+                    <span className="font-mono-tabular text-amber-300">{gameState.settings.drawDistance} m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={90}
+                    max={280}
+                    step={10}
+                    value={gameState.settings.drawDistance}
+                    onChange={(e) => onUpdateSettings({ ...gameState.settings, drawDistance: Number(e.target.value) })}
+                    className="w-full accent-amber-500"
+                  />
+                </label>
+
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex justify-between text-stone-300 text-[11px]">
+                    <span>Shadow Detail</span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {(['off', 'medium', 'high', 'ultra'] as GraphicsSettings['shadowQuality'][]).map((sq) => (
+                      <button
+                        key={sq}
+                        onClick={() =>
+                          onUpdateSettings({ ...gameState.settings, shadowQuality: sq, shadows: sq !== 'off' })
+                        }
+                        className={`py-1 capitalize rounded border text-[11px] cursor-pointer ${
+                          (gameState.settings.shadows ? gameState.settings.shadowQuality : 'off') === sq
+                            ? 'bg-amber-600/35 border-amber-500 text-amber-200 font-semibold'
+                            : 'bg-[#121814] border-white/10 text-stone-300'
+                        }`}
+                      >
+                        {sq}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-stone-300 text-[11px]">
+                    <span>Foliage &amp; Grass</span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {(['low', 'medium', 'high', 'ultra'] as GraphicsSettings['foliageDensity'][]).map((fd) => (
+                      <button
+                        key={fd}
+                        onClick={() => onUpdateSettings({ ...gameState.settings, foliageDensity: fd })}
+                        className={`py-1 capitalize rounded border text-[11px] cursor-pointer ${
+                          gameState.settings.foliageDensity === fd
+                            ? 'bg-amber-600/35 border-amber-500 text-amber-200 font-semibold'
+                            : 'bg-[#121814] border-white/10 text-stone-300'
+                        }`}
+                      >
+                        {fd}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-stone-300 text-[11px]">
+                    <span>Lighting &amp; Atmosphere</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['standard', 'enhanced', 'cinematic'] as GraphicsSettings['atmosphericLighting'][]).map((at) => (
+                      <button
+                        key={at}
+                        onClick={() => onUpdateSettings({ ...gameState.settings, atmosphericLighting: at })}
+                        className={`py-1 capitalize rounded border text-[11px] cursor-pointer ${
+                          gameState.settings.atmosphericLighting === at
+                            ? 'bg-amber-600/35 border-amber-500 text-amber-200 font-semibold'
+                            : 'bg-[#121814] border-white/10 text-stone-300'
+                        }`}
+                      >
+                        {at}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <div className="text-stone-300 text-[11px] mb-1">Water</div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {(['simple', 'reflective'] as GraphicsSettings['waterQuality'][]).map((wq) => (
+                        <button
+                          key={wq}
+                          onClick={() => onUpdateSettings({ ...gameState.settings, waterQuality: wq })}
+                          className={`py-1 capitalize rounded border text-[11px] cursor-pointer ${
+                            gameState.settings.waterQuality === wq
+                              ? 'bg-amber-600/35 border-amber-500 text-amber-200 font-semibold'
+                              : 'bg-[#121814] border-white/10 text-stone-300'
+                          }`}
+                        >
+                          {wq}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-stone-300 text-[11px] mb-1">Anisotropy</div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {([1, 4, 8, 16] as GraphicsSettings['anisotropy'][]).map((an) => (
+                        <button
+                          key={an}
+                          onClick={() => onUpdateSettings({ ...gameState.settings, anisotropy: an })}
+                          className={`py-1 rounded border text-[10px] font-mono-tabular cursor-pointer ${
+                            gameState.settings.anisotropy === an
+                              ? 'bg-amber-600/35 border-amber-500 text-amber-200 font-semibold'
+                              : 'bg-[#121814] border-white/10 text-stone-300'
+                          }`}
+                        >
+                          {an}x
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
