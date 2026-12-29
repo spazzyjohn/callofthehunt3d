@@ -15,40 +15,70 @@ import {
   ZoomIn,
   ZoomOut,
   Crosshair,
+  Home,
+  Shirt,
 } from 'lucide-react';
 import { ITEM_MAP } from '../data/equipment';
 import { OUTPOST_LOCATIONS, WORLD_REGIONS } from '../data/missions';
 import { SPECIES_GUIDE_NOTES, SPECIES_LIST, SPECIES_MAP } from '../data/species';
-import { GraphicsSettings, SavedGameState, WeatherCondition, WeatherState } from '../types/game';
+import { AVATAR_HEAD_SHAPES, AVATAR_SKIN_TONES } from '../engine/avatar';
+import { PLAYABLE_RADIUS } from '../engine/terrain';
+import { AvatarHeadShape, GraphicsSettings, MultiplayerPlayerState, SavedGameState, WeatherCondition, WeatherState } from '../types/game';
+import { AvatarPreview3D } from './AvatarPreview3D';
 
 interface SmartphoneModalProps {
   gameState: SavedGameState;
   weather: WeatherState;
   playerPos: { x: number; z: number; yaw: number };
   activeAnimals: { id: string; speciesId: string; x: number; z: number }[];
+  remotePlayers?: MultiplayerPlayerState[];
+  roomCode?: string | null;
   onClose: () => void;
+  onReturnToMainMenu?: () => void;
   onSetActiveMission: (missionId: string) => void;
   onOpenFullInventory: () => void;
   onChangeWeather: (cond: WeatherCondition) => void;
+  onSetTimeOfDay: (minutes: number) => void;
   onUpdateSettings: (next: GraphicsSettings) => void;
   onFastTravel: (outpostId: string) => void;
+  onEquipHat: (hatId: string | undefined) => void;
+  onEquipJacket: (jacketId: string | undefined) => void;
+  onEquipTrousers: (trousersId: string | undefined) => void;
+  onEquipBoots: (bootsId: string | undefined) => void;
+  onEquipGloves: (glovesId: string | undefined) => void;
+  onEquipBackpack: (backpackId: string | undefined) => void;
+  onSetHeadShape: (shape: AvatarHeadShape) => void;
+  onSetSkinTone: (hex: string) => void;
 }
 
-type PhoneApp = 'home' | 'missions' | 'map' | 'weather' | 'journal' | 'inventory' | 'stats' | 'settings';
+type PhoneApp = 'home' | 'missions' | 'map' | 'weather' | 'journal' | 'inventory' | 'stats' | 'settings' | 'avatar';
 
 export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
   gameState,
   weather,
   playerPos,
   activeAnimals,
+  remotePlayers = [],
+  roomCode = null,
   onClose,
+  onReturnToMainMenu,
   onSetActiveMission,
   onOpenFullInventory,
   onChangeWeather,
+  onSetTimeOfDay,
   onUpdateSettings,
   onFastTravel,
+  onEquipHat,
+  onEquipJacket,
+  onEquipTrousers,
+  onEquipBoots,
+  onEquipGloves,
+  onEquipBackpack,
+  onSetHeadShape,
+  onSetSkinTone,
 }) => {
   const [app, setApp] = useState<PhoneApp>('missions');
+  const [wardrobeTab, setWardrobeTab] = useState<'look' | 'hat' | 'jacket' | 'trousers' | 'boots' | 'gloves' | 'backpack'>('look');
   const [journalTab, setJournalTab] = useState<'species' | 'harvests' | 'sightings'>('species');
   const [rarityFilter, setRarityFilter] = useState<'All' | 'Common' | 'Uncommon' | 'Rare'>('All');
   const [mapZoom, setMapZoom] = useState(1.25);
@@ -83,10 +113,11 @@ export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
     return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   };
 
-  // Map coords helper (-560..560 -> 0..320 SVG)
+  // Map coords helper (-PLAYABLE_RADIUS..PLAYABLE_RADIUS -> 0..320 SVG)
+  const mapSpan = PLAYABLE_RADIUS * 2;
   const toSvg = (wx: number, wz: number): [number, number] => [
-    ((wx + 560) / 1120) * 320,
-    ((wz + 560) / 1120) * 320,
+    ((wx + PLAYABLE_RADIUS) / mapSpan) * 320,
+    ((wz + PLAYABLE_RADIUS) / mapSpan) * 320,
   ];
   const [px, pz] = toSvg(playerPos.x, playerPos.z);
 
@@ -112,34 +143,49 @@ export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
     setMapPan((prev) => clampPanForZoom(prev.x, prev.y, z));
   };
 
-  const riverPathD = Array.from({ length: 20 }, (_, i) => {
-    const wx = -420 + (i / 19) * 800;
+  const riverPathD = Array.from({ length: 30 }, (_, i) => {
+    const wx = -880 + (i / 29) * 1660;
     const wz = 128 + Math.sin(wx * 0.014) * 38 + Math.cos(wx * 0.007) * 22;
     const [sx, sz] = toSvg(wx, wz);
     return `${i === 0 ? 'M' : 'L'} ${sx.toFixed(1)} ${sz.toFixed(1)}`;
   }).join(' ');
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-end pr-6 md:pr-14 pointer-events-none">
+    <div className="fixed inset-0 z-40 flex items-center justify-center sm:justify-end p-2 sm:pr-6 md:pr-14 pointer-events-none">
       {/* Rugged Outdoor Smartphone Chassis */}
-      <div className="w-[390px] max-w-[94vw] h-[640px] max-h-[90vh] bg-[#121614] border-4 border-[#272f29] rounded-[30px] shadow-2xl flex flex-col overflow-hidden pointer-events-auto">
+      <div className="w-[390px] max-w-[96vw] h-[640px] max-h-[92dvh] bg-[#121614] border-4 border-[#272f29] rounded-[26px] sm:rounded-[30px] shadow-2xl flex flex-col overflow-hidden pointer-events-auto">
         {/* Top Phone Bezel / Status Bar */}
-        <div className="flex items-center justify-between px-5 py-2.5 bg-[#0b0e0c] border-b border-white/10 text-xs">
+        <div className="flex items-center justify-between px-4 sm:px-5 py-2.5 bg-[#0b0e0c] border-b border-white/10 text-xs gap-2">
           <span className="font-mono-tabular font-semibold text-stone-200">
             {formatTime(gameState.timeOfDayMinutes)}
           </span>
-          <span className="text-[11px] font-medium text-amber-400">Silverpine OS</span>
-          <button
-            onClick={onClose}
-            className="p-1 text-stone-400 hover:text-white transition-colors cursor-pointer"
-            title="Close Phone (H)"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <span className="text-[11px] font-medium text-amber-400 truncate">
+            {roomCode ? `Co-Op · ${roomCode}` : 'Silverpine OS'}
+          </span>
+          <div className="flex items-center gap-1.5">
+            {onReturnToMainMenu && (
+              <button
+                type="button"
+                onClick={onReturnToMainMenu}
+                className="px-2 py-1 rounded bg-[#18211b] hover:bg-amber-600/30 border border-white/15 text-[10px] font-semibold text-amber-300 flex items-center gap-1 cursor-pointer"
+                title="Return to Main Menu & Multiplayer Lobby"
+              >
+                <Home className="h-3 w-3" />
+                <span>Menu</span>
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              className="p-1 text-stone-400 hover:text-white transition-colors cursor-pointer"
+              title="Close Phone (H)"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* App Navigation Strip */}
-        <div className="grid grid-cols-7 bg-[#161c18] border-b border-white/10 px-1 py-1.5 gap-0.5">
+        <div className="grid grid-cols-8 bg-[#161c18] border-b border-white/10 px-1 py-1.5 gap-0.5">
           {[
             { id: 'missions' as const, icon: Target, label: 'Tasks' },
             { id: 'map' as const, icon: MapIcon, label: 'Map' },
@@ -148,6 +194,7 @@ export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
             { id: 'inventory' as const, icon: Backpack, label: 'Gear' },
             { id: 'stats' as const, icon: BarChart3, label: 'Stats' },
             { id: 'settings' as const, icon: SettingsIcon, label: 'Setup' },
+            { id: 'avatar' as const, icon: Shirt, label: 'Avatar' },
           ].map((item) => {
             const Icon = item.icon;
             const active = app === item.id;
@@ -321,22 +368,39 @@ export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
                 >
                   {/* Topo background */}
                   <rect width="320" height="320" fill="#1b291e" />
+                  {/* Expanded Frontier Biomes */}
+                  <circle cx={toSvg(585, 25)[0]} cy={toSvg(585, 25)[1]} r="40" fill="#3a3922" />
+                  <circle cx={toSvg(-535, 520)[0]} cy={toSvg(-535, 520)[1]} r="38" fill="#462b22" />
+                  <circle cx={toSvg(-640, -480)[0]} cy={toSvg(-640, -480)[1]} r="40" fill="#182b23" />
+                  <circle cx={toSvg(495, -485)[0]} cy={toSvg(495, -485)[1]} r="36" fill="#233722" />
                   {/* Frostpeak Heights (NW Snow Ridge) */}
-                  <circle cx={toSvg(-275, -275)[0]} cy={toSvg(-275, -275)[1]} r="42" fill="#2e393a" />
-                  <circle cx={toSvg(-275, -275)[0]} cy={toSvg(-275, -275)[1]} r="22" fill="#637074" />
+                  <circle cx={toSvg(-275, -275)[0]} cy={toSvg(-275, -275)[1]} r="25" fill="#2e393a" />
+                  <circle cx={toSvg(-275, -275)[0]} cy={toSvg(-275, -275)[1]} r="14" fill="#637074" />
                   {/* Cragstone Ridge elevation */}
-                  <circle cx={toSvg(215, 215)[0]} cy={toSvg(215, 215)[1]} r="50" fill="#2c352d" />
-                  <circle cx={toSvg(215, 215)[0]} cy={toSvg(215, 215)[1]} r="28" fill="#414a42" />
+                  <circle cx={toSvg(215, 215)[0]} cy={toSvg(215, 215)[1]} r="28" fill="#2c352d" />
+                  <circle cx={toSvg(215, 215)[0]} cy={toSvg(215, 215)[1]} r="16" fill="#414a42" />
                   {/* Whispering Pines */}
-                  <circle cx={toSvg(-195, -125)[0]} cy={toSvg(-195, -125)[1]} r="44" fill="#152418" />
+                  <circle cx={toSvg(-195, -125)[0]} cy={toSvg(-195, -125)[1]} r="24" fill="#152418" />
                   {/* Ashwood Marsh */}
-                  <circle cx={toSvg(25, -315)[0]} cy={toSvg(25, -315)[1]} r="34" fill="#213834" />
-                  {/* Heron Lake & Duckponds */}
-                  <ellipse cx={toSvg(175, -145)[0]} cy={toSvg(175, -145)[1]} rx="32" ry="25" fill="#1d495c" />
-                  <circle cx={toSvg(-58, -58)[0]} cy={toSvg(-58, -58)[1]} r="8" fill="#22546a" />
-                  <circle cx={toSvg(58, 52)[0]} cy={toSvg(58, 52)[1]} r="8" fill="#22546a" />
+                  <circle cx={toSvg(25, -315)[0]} cy={toSvg(25, -315)[1]} r="20" fill="#213834" />
+                  {/* Heron Lake, Prairie Tarn, Pinecrest Bay & Training Island */}
+                  <ellipse cx={toSvg(175, -145)[0]} cy={toSvg(175, -145)[1]} rx="18" ry="14" fill="#1d495c" />
+                  <ellipse cx={toSvg(610, -140)[0]} cy={toSvg(610, -140)[1]} rx="12" ry="9" fill="#1d495c" />
+                  <ellipse cx={toSvg(590, 700)[0]} cy={toSvg(590, 700)[1]} rx="38" ry="44" fill="#194256" />
+                  <rect
+                    x={toSvg(528, 548)[0]}
+                    y={toSvg(528, 548)[1]}
+                    width={((652 - 528) / mapSpan) * 320}
+                    height={((842 - 548) / mapSpan) * 320}
+                    rx="7"
+                    fill="#2b4229"
+                    stroke="#9c8a66"
+                    strokeWidth="1.2"
+                  />
+                  <circle cx={toSvg(-58, -58)[0]} cy={toSvg(-58, -58)[1]} r="4.8" fill="#22546a" />
+                  <circle cx={toSvg(58, 52)[0]} cy={toSvg(58, 52)[1]} r="4.8" fill="#22546a" />
                   {/* Mossbrook River */}
-                  <path d={riverPathD} stroke="#23576d" strokeWidth="5.5" fill="none" />
+                  <path d={riverPathD} stroke="#23576d" strokeWidth="3.8" fill="none" />
 
                   {/* Regions */}
                   {WORLD_REGIONS.map((reg) => {
@@ -347,7 +411,7 @@ export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
                         <circle
                           cx={rx}
                           cy={rz}
-                          r={(reg.radius / 1120) * 320}
+                          r={(reg.radius / mapSpan) * 320}
                           fill="none"
                           stroke={disc ? 'rgba(245,158,11,0.35)' : 'rgba(255,255,255,0.12)'}
                           strokeWidth={1 * invMarkerScale}
@@ -387,7 +451,7 @@ export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
                           width={size}
                           height={size}
                           rx={1.5 * invMarkerScale}
-                          fill={op.id === 'outpost_lodge' ? '#f59e0b' : '#10b981'}
+                          fill={op.id === 'outpost_lodge' ? '#f59e0b' : op.id === 'outpost_training' ? '#38bdf8' : '#10b981'}
                           stroke="#0b0e0c"
                           strokeWidth={1.2 * invMarkerScale}
                         />
@@ -399,6 +463,35 @@ export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
                   {gameState.sightings.slice(-16).map((s) => {
                     const [sx, sz] = toSvg(s.x, s.z);
                     return <circle key={s.id} cx={sx} cy={sz} r={2.3 * invMarkerScale} fill="#38bdf8" />;
+                  })}
+
+                  {/* Remote Co-Op Teammates */}
+                  {remotePlayers.map((rp) => {
+                    const [rx, rz] = toSvg(rp.x, rp.z);
+                    return (
+                      <g
+                        key={rp.id}
+                        transform={`translate(${rx}, ${rz}) scale(${invMarkerScale})`}
+                      >
+                        <g transform={`rotate(${(-rp.yaw * 180) / Math.PI})`}>
+                          <polygon
+                            points="0,-6.5 4.5,4.5 0,2 -4.5,4.5"
+                            fill={rp.color || '#38bdf8'}
+                            stroke="#ffffff"
+                            strokeWidth="1"
+                          />
+                        </g>
+                        <text
+                          y={-9}
+                          textAnchor="middle"
+                          fontSize="6.8"
+                          fill="#f8fafc"
+                          fontWeight="700"
+                        >
+                          {rp.name.slice(0, 10)}
+                        </text>
+                      </g>
+                    );
                   })}
 
                   {/* Player Position & Heading */}
@@ -472,6 +565,42 @@ export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
                   <span className="font-mono-tabular text-stone-300">
                     Blowing {Math.round(weather.windDirectionDeg)}°
                   </span>
+                </div>
+
+                {/* Time of Light Selector right beneath Temperature */}
+                <div className="mt-4 pt-3 border-t border-white/10 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-stone-300">
+                    <span>Time of Light</span>
+                    <span className="font-mono-tabular text-amber-300">
+                      {String(Math.floor(gameState.timeOfDayMinutes / 60) % 24).padStart(2, '0')}:
+                      {String(Math.floor(gameState.timeOfDayMinutes % 60)).padStart(2, '0')}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {[
+                      { label: 'Dawn', mins: 375 },
+                      { label: 'Morn', mins: 540 },
+                      { label: 'Noon', mins: 750 },
+                      { label: 'Dusk', mins: 1125 },
+                      { label: 'Night', mins: 60 },
+                    ].map((preset) => {
+                      const active = Math.abs((gameState.timeOfDayMinutes % 1440) - preset.mins) < 75;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => onSetTimeOfDay(preset.mins)}
+                          className={`py-1.5 text-[10px] rounded border cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-amber-500/30 border-amber-400 text-amber-200 font-semibold'
+                              : 'bg-[#121914] border-white/10 text-stone-300 hover:text-white'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 
@@ -670,7 +799,7 @@ export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
                   ['Total Harvests', gameState.stats.totalHarvests],
                   ['Money Earned', `$${gameState.stats.moneyEarned.toLocaleString()}`],
                   ['Distance Travelled', `${(gameState.stats.distanceTravelledM / 1000).toFixed(2)} km`],
-                  ['Species Harvested', `${gameState.stats.speciesDiscovered.length} / 20`],
+                  ['Species Harvested', `${gameState.stats.speciesDiscovered.length} / ${SPECIES_LIST.length}`],
                   ['Shots Fired', gameState.stats.shotsFired],
                   ['Vital Hits', gameState.stats.vitalHits],
                   ['Tracks Inspected', gameState.stats.tracksInspected],
@@ -689,6 +818,48 @@ export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
           {app === 'settings' && (
             <div className="space-y-3.5 text-xs">
               <h3 className="font-display text-lg tracking-wide text-white">Device & Field Settings</h3>
+
+              {onReturnToMainMenu && (
+                <div className="p-3 bg-[#18221b] border border-amber-500/35 rounded-lg flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-amber-200 font-semibold">Main Menu &amp; Co-Op Lobby</div>
+                    <div className="text-[10px] text-stone-400">
+                      {roomCode ? `Connected to room ${roomCode}` : 'Host or join a multiplayer hunt'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onReturnToMainMenu}
+                    className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Home className="h-3.5 w-3.5" />
+                    Main Menu
+                  </button>
+                </div>
+              )}
+
+              <div className="p-3 bg-[#171f19] border border-white/10 rounded-lg flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-stone-200 font-medium">Mobile Touch Controls</div>
+                  <div className="text-[10px] text-stone-400">On-screen stick &amp; hunting buttons</div>
+                </div>
+                <div className="flex items-center gap-1">
+                  {([false, true] as const).map((enabled) => (
+                    <button
+                      key={String(enabled)}
+                      type="button"
+                      onClick={() => onUpdateSettings({ ...gameState.settings, mobileControls: enabled })}
+                      className={`px-2.5 py-1 rounded border cursor-pointer ${
+                        Boolean(gameState.settings.mobileControls) === enabled
+                          ? 'bg-amber-600/35 border-amber-500 text-amber-200 font-semibold'
+                          : 'bg-[#121814] border-white/10 text-stone-300'
+                      }`}
+                    >
+                      {enabled ? 'On' : 'Off'}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
               <div className="p-3 bg-[#171f19] border border-white/10 rounded-lg space-y-3">
                 <label className="block space-y-1">
@@ -975,6 +1146,181 @@ export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
                   </div>
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* 9. AVATAR / FULL-BODY 3D WARDROBE APP */}
+          {app === 'avatar' && (
+            <div className="space-y-3">
+              <div>
+                <h3 className="font-display text-lg tracking-wide text-white">Avatar &amp; Wardrobe</h3>
+                <p className="text-[11px] text-stone-400">Live 3D character synced in multiplayer</p>
+              </div>
+
+              {/* Interactive Live 3D Full-Body Character Preview */}
+              <div className="relative h-[240px] w-full bg-[radial-gradient(circle_at_50%_40%,#243127_0%,#0d130f_76%)] border border-white/15 rounded-xl overflow-hidden">
+                <AvatarPreview3D
+                  appearance={{
+                    hatId: gameState.equippedHat,
+                    jacketId: gameState.equippedJacket,
+                    trousersId: gameState.equippedTrousers,
+                    bootsId: gameState.equippedBoots,
+                    glovesId: gameState.equippedGloves,
+                    backpackId: gameState.equippedBackpack,
+                    headShape: gameState.avatarHeadShape || 'round',
+                    skinTone: gameState.avatarSkinTone || '#d8a67d',
+                    equippedTool: gameState.hotbar[gameState.activeHotbarIndex] || 'rifle_walnut',
+                  }}
+                />
+                <div className="pointer-events-none absolute bottom-2 left-3 right-3 flex items-center justify-between text-[10px] text-stone-400">
+                  <span>Drag to spin 360°</span>
+                  <span>Scroll to zoom</span>
+                </div>
+              </div>
+
+              {/* Wardrobe Category Tabs */}
+              <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                {(
+                  [
+                    ['look', 'Body'],
+                    ['hat', 'Hats'],
+                    ['jacket', 'Jackets'],
+                    ['trousers', 'Pants'],
+                    ['boots', 'Boots'],
+                    ['gloves', 'Gloves'],
+                    ['backpack', 'Packs'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setWardrobeTab(key)}
+                    className={`px-2.5 py-1 text-[10px] font-semibold rounded border cursor-pointer whitespace-nowrap shrink-0 ${
+                      wardrobeTab === key
+                        ? 'bg-amber-600/35 border-amber-500 text-amber-200'
+                        : 'bg-[#161e18] border-white/10 text-stone-400 hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Body: Head Shape & Skin Tone */}
+              {wardrobeTab === 'look' && (
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-stone-300 uppercase tracking-wider">Head Shape</div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {AVATAR_HEAD_SHAPES.map((hs) => (
+                        <button
+                          key={hs.id}
+                          type="button"
+                          onClick={() => onSetHeadShape(hs.id)}
+                          className={`py-2 text-xs font-medium rounded border cursor-pointer ${
+                            (gameState.avatarHeadShape || 'round') === hs.id
+                              ? 'bg-amber-600/30 border-amber-500 text-amber-200'
+                              : 'bg-[#161e18] border-white/10 text-stone-300 hover:border-white/25'
+                          }`}
+                        >
+                          {hs.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-stone-300 uppercase tracking-wider">Skin Tone</div>
+                    <div className="grid grid-cols-6 gap-1.5">
+                      {AVATAR_SKIN_TONES.map((st) => {
+                        const selected = (gameState.avatarSkinTone || '#d8a67d').toLowerCase() === st.hex.toLowerCase();
+                        return (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => onSetSkinTone(st.hex)}
+                            title={st.label}
+                            className={`h-8 rounded border-2 cursor-pointer transition-transform ${
+                              selected ? 'border-amber-400 scale-105' : 'border-white/15 hover:border-white/40'
+                            }`}
+                            style={{ backgroundColor: st.hex }}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Owned Cosmetic Slot Pickers */}
+              {wardrobeTab !== 'look' && (() => {
+                const slotConfig = {
+                  hat: { label: 'Headwear', emptyLabel: 'Bare Head', current: gameState.equippedHat, setter: onEquipHat },
+                  jacket: { label: 'Jacket', emptyLabel: 'Ranger Green', current: gameState.equippedJacket, setter: onEquipJacket },
+                  trousers: { label: 'Trousers', emptyLabel: 'Field Canvas', current: gameState.equippedTrousers, setter: onEquipTrousers },
+                  boots: { label: 'Boots', emptyLabel: 'Trail Leather', current: gameState.equippedBoots, setter: onEquipBoots },
+                  gloves: { label: 'Gloves', emptyLabel: 'Bare Hands', current: gameState.equippedGloves, setter: onEquipGloves },
+                  backpack: { label: 'Backpack', emptyLabel: 'No Pack', current: gameState.equippedBackpack, setter: onEquipBackpack },
+                }[wardrobeTab];
+
+                const owned = gameState.inventory
+                  .map((i) => ITEM_MAP[i.itemId])
+                  .filter((item) => item && item.category === 'cosmetic' && item.cosmeticType === wardrobeTab);
+
+                return (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-semibold text-stone-300 uppercase tracking-wider">
+                      {slotConfig.label} ({owned.length} Owned)
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => slotConfig.setter(undefined)}
+                        className={`p-2.5 rounded-lg border text-left cursor-pointer transition-colors ${
+                          !slotConfig.current
+                            ? 'bg-amber-600/30 border-amber-500 text-amber-200'
+                            : 'bg-[#161e18] border-white/10 text-stone-300 hover:border-white/25'
+                        }`}
+                      >
+                        <div className="text-xs font-bold text-white">Default</div>
+                        <div className="text-[10px] text-stone-400">{slotConfig.emptyLabel}</div>
+                      </button>
+                      {owned.map((item) => {
+                        const equipped = slotConfig.current === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => slotConfig.setter(item.id)}
+                            className={`p-2.5 rounded-lg border text-left cursor-pointer transition-colors ${
+                              equipped
+                                ? 'bg-amber-600/30 border-amber-500 text-amber-200'
+                                : 'bg-[#161e18] border-white/10 text-stone-300 hover:border-white/25'
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5">
+                              {item.colorHex && (
+                                <span
+                                  className="h-2.5 w-2.5 rounded-sm border border-white/25 shrink-0"
+                                  style={{ backgroundColor: item.colorHex }}
+                                />
+                              )}
+                              <div className="text-xs font-bold text-white truncate">{item.name}</div>
+                            </div>
+                            <div className="text-[10px] text-amber-400 mt-0.5">
+                              {equipped ? 'Equipped' : 'Tap to Wear'}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {owned.length === 0 && (
+                      <div className="text-[11px] text-stone-400 bg-[#151c17] border border-white/10 rounded-lg p-3">
+                        Visit any Outfitter Lodge shop to preview and buy {slotConfig.label.toLowerCase()} in 3D.
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
         </div>

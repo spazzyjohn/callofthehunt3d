@@ -9,7 +9,13 @@ interface InventoryModalProps {
   onAssignHotbar: (slotIndex: number, itemId: string | null) => void;
   onEquipScope: (scopeId: string) => void;
   onEquipAmmo: (ammoId: string, weaponCaliber: string) => void;
-  onSetRifleFinish: (finish: 'walnut' | 'synthetic') => void;
+  onSetRifleFinish: (finish: 'walnut' | 'synthetic' | 'camo' | 'blued') => void;
+  onEquipHat: (hatId: string | undefined) => void;
+  onEquipJacket: (jacketId: string | undefined) => void;
+  onEquipTrousers: (trousersId: string | undefined) => void;
+  onEquipBoots: (bootsId: string | undefined) => void;
+  onEquipGloves: (glovesId: string | undefined) => void;
+  onEquipBackpack: (backpackId: string | undefined) => void;
 }
 
 const CATEGORIES: { key: 'all' | EquipmentCategory; label: string }[] = [
@@ -20,7 +26,7 @@ const CATEGORIES: { key: 'all' | EquipmentCategory; label: string }[] = [
   { key: 'caller', label: 'Callers' },
   { key: 'equipment', label: 'Equipment' },
   { key: 'consumable', label: 'Consumables' },
-  { key: 'cosmetic', label: 'Finishes' },
+  { key: 'cosmetic', label: 'Apparel & Finishes' },
 ];
 
 function ItemIcon({ item }: { item: GameItem }) {
@@ -41,6 +47,12 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   onEquipScope,
   onEquipAmmo,
   onSetRifleFinish,
+  onEquipHat,
+  onEquipJacket,
+  onEquipTrousers,
+  onEquipBoots,
+  onEquipGloves,
+  onEquipBackpack,
 }) => {
   const [filter, setFilter] = useState<'all' | EquipmentCategory>('all');
   const [selectedItemId, setSelectedItemId] = useState<string | null>(
@@ -61,14 +73,14 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     item.category === 'consumable';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 pointer-events-auto">
-      <div className="w-full max-w-5xl max-h-[90vh] bg-[#121814] border border-white/15 flex flex-col overflow-hidden shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4 pointer-events-auto">
+      <div className="w-full max-w-5xl max-h-[92dvh] bg-[#121814] border border-white/15 flex flex-col overflow-hidden shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-white/10 bg-[#0d120e]">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3 sm:py-4 border-b border-white/10 bg-[#0d120e]">
           <div>
-            <h2 className="font-display text-2xl tracking-wide text-white">Field Loadout & Hotbar</h2>
-            <p className="text-xs text-stone-400">
-              Drag any weapon, caller, binocular, or consumable onto slots 1–5, or click an item to inspect and assign.
+            <h2 className="font-display text-xl sm:text-2xl tracking-wide text-white">Field Loadout & Hotbar</h2>
+            <p className="text-[11px] sm:text-xs text-stone-400">
+              Tap or drag any weapon, bow, caller, optic, or consumable onto slots 1–5.
             </p>
           </div>
           <button
@@ -80,7 +92,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         </div>
 
         {/* 5-Slot Customisable Hotbar */}
-        <div className="px-6 py-4 bg-[#161e18] border-b border-white/10">
+        <div className="px-4 sm:px-6 py-3 sm:py-4 bg-[#161e18] border-b border-white/10">
           <div className="text-xs font-medium text-stone-300 mb-2">
             Active Equipment Hotbar (Keys 1 – 5)
           </div>
@@ -137,16 +149,26 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         </div>
 
         {/* Main Split: Inventory Grid + Selected Item Inspector */}
-        <div className="flex-1 grid grid-cols-1 md:grid-cols-12 overflow-hidden">
+        <div className="flex-1 grid grid-cols-1 md:grid-cols-12 overflow-y-auto md:overflow-hidden">
           {/* Inventory List */}
-          <div className="md:col-span-7 overflow-y-auto p-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 content-start border-r border-white/10">
+          <div className="md:col-span-7 md:overflow-y-auto p-3.5 sm:p-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 content-start border-b md:border-b-0 md:border-r border-white/10">
             {ownedItems.map(({ item, quantity }) => {
               const selected = selectedItemId === item.id;
               const isEquippedAmmo =
+                (item.compatibleCaliber &&
+                  gameState.equippedAmmoByCaliber?.[item.compatibleCaliber] === item.id) ||
                 item.id === gameState.equippedRifleAmmoId ||
                 item.id === gameState.equippedShotgunAmmoId;
               const isEquippedScope = item.id === gameState.equippedRifleScopeId;
-              const isEquippedFinish = item.finishStyle === gameState.equippedRifleFinish && item.category === 'cosmetic';
+              const isEquippedFinish =
+                item.category === 'cosmetic' &&
+                ((item.finishStyle && item.finishStyle === gameState.equippedRifleFinish) ||
+                  item.id === gameState.equippedHat ||
+                  item.id === gameState.equippedJacket ||
+                  item.id === gameState.equippedTrousers ||
+                  item.id === gameState.equippedBoots ||
+                  item.id === gameState.equippedGloves ||
+                  item.id === gameState.equippedBackpack);
               const assignable = isHotbarAssignable(item);
 
               return (
@@ -176,7 +198,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                       <span className="text-emerald-400 font-medium">Equipped</span>
                     )}
                     {assignable && !isEquippedAmmo && (
-                      <span className="text-stone-500">Drag to Slot</span>
+                      <span className="text-stone-500">Tap / Drag</span>
                     )}
                   </div>
                 </div>
@@ -185,7 +207,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
           </div>
 
           {/* Item Details & Quick Actions */}
-          <div className="md:col-span-5 p-5 overflow-y-auto bg-[#0f1410] flex flex-col justify-between">
+          <div className="md:col-span-5 p-3.5 sm:p-5 md:overflow-y-auto bg-[#0f1410] flex flex-col justify-between">
             {selectedItem ? (
               <div className="space-y-4">
                 <div>
@@ -223,7 +245,9 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                       onClick={() => onEquipAmmo(selectedItem.id, selectedItem.compatibleCaliber!)}
                       className="w-full py-2.5 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
                     >
-                      {gameState.equippedRifleAmmoId === selectedItem.id ||
+                      {(selectedItem.compatibleCaliber &&
+                        gameState.equippedAmmoByCaliber?.[selectedItem.compatibleCaliber] === selectedItem.id) ||
+                      gameState.equippedRifleAmmoId === selectedItem.id ||
                       gameState.equippedShotgunAmmoId === selectedItem.id
                         ? 'Currently Chambered Ammunition'
                         : `Load ${selectedItem.compatibleCaliber} Ammunition`}
@@ -231,9 +255,13 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                   )}
 
                   {selectedItem.category === 'cosmetic' &&
-                    (selectedItem.finishStyle === 'walnut' || selectedItem.finishStyle === 'synthetic') && (
+                    selectedItem.finishStyle && (
                       <button
-                        onClick={() => onSetRifleFinish(selectedItem.finishStyle as 'walnut' | 'synthetic')}
+                        onClick={() =>
+                          onSetRifleFinish(
+                            selectedItem.finishStyle as 'walnut' | 'synthetic' | 'camo' | 'blued'
+                          )
+                        }
                         className="w-full py-2.5 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
                       >
                         {gameState.equippedRifleFinish === selectedItem.finishStyle
@@ -241,6 +269,72 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                           : 'Apply Stock Finish to Rifle'}
                       </button>
                     )}
+
+                  {selectedItem.category === 'cosmetic' && selectedItem.cosmeticType === 'hat' && (
+                    <button
+                      onClick={() =>
+                        onEquipHat(gameState.equippedHat === selectedItem.id ? undefined : selectedItem.id)
+                      }
+                      className="w-full py-2.5 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
+                    >
+                      {gameState.equippedHat === selectedItem.id ? 'Remove Hat' : 'Wear Hat'}
+                    </button>
+                  )}
+
+                  {selectedItem.category === 'cosmetic' && selectedItem.cosmeticType === 'jacket' && (
+                    <button
+                      onClick={() =>
+                        onEquipJacket(gameState.equippedJacket === selectedItem.id ? undefined : selectedItem.id)
+                      }
+                      className="w-full py-2.5 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
+                    >
+                      {gameState.equippedJacket === selectedItem.id ? 'Remove Jacket' : 'Wear Jacket'}
+                    </button>
+                  )}
+
+                  {selectedItem.category === 'cosmetic' && selectedItem.cosmeticType === 'trousers' && (
+                    <button
+                      onClick={() =>
+                        onEquipTrousers(gameState.equippedTrousers === selectedItem.id ? undefined : selectedItem.id)
+                      }
+                      className="w-full py-2.5 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
+                    >
+                      {gameState.equippedTrousers === selectedItem.id ? 'Remove Trousers' : 'Wear Trousers'}
+                    </button>
+                  )}
+
+                  {selectedItem.category === 'cosmetic' && selectedItem.cosmeticType === 'boots' && (
+                    <button
+                      onClick={() =>
+                        onEquipBoots(gameState.equippedBoots === selectedItem.id ? undefined : selectedItem.id)
+                      }
+                      className="w-full py-2.5 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
+                    >
+                      {gameState.equippedBoots === selectedItem.id ? 'Remove Boots' : 'Wear Boots'}
+                    </button>
+                  )}
+
+                  {selectedItem.category === 'cosmetic' && selectedItem.cosmeticType === 'gloves' && (
+                    <button
+                      onClick={() =>
+                        onEquipGloves(gameState.equippedGloves === selectedItem.id ? undefined : selectedItem.id)
+                      }
+                      className="w-full py-2.5 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
+                    >
+                      {gameState.equippedGloves === selectedItem.id ? 'Remove Gloves' : 'Wear Gloves'}
+                    </button>
+                  )}
+
+                  {selectedItem.category === 'cosmetic' && selectedItem.cosmeticType === 'backpack' && (
+                    <button
+                      onClick={() =>
+                        onEquipBackpack(gameState.equippedBackpack === selectedItem.id ? undefined : selectedItem.id)
+                      }
+                      className="w-full py-2.5 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
+                    >
+                      {gameState.equippedBackpack === selectedItem.id ? 'Remove Backpack' : 'Equip Backpack'}
+                    </button>
+                  )}
 
                   {isHotbarAssignable(selectedItem) && (
                     <div>

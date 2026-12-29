@@ -1,24 +1,46 @@
+import { detectDeviceProfile } from '../engine/deviceProfile';
 import { INITIAL_MISSIONS } from './missions';
 import { GraphicsSettings, SavedGameState } from '../types/game';
 
 const STORAGE_KEY = 'wilderness_hunter_save_v1';
 
-export const DEFAULT_SETTINGS: GraphicsSettings = {
-  quality: 'high',
-  resolutionScale: 1.0,
-  shadows: true,
-  shadowQuality: 'high',
-  foliageDensity: 'high',
-  waterQuality: 'reflective',
-  atmosphericLighting: 'enhanced',
-  anisotropy: 8,
-  drawDistance: 190,
-  fov: 74,
-  mouseSensitivity: 1.0,
-  adsSensitivity: 0.65,
-  masterVolume: 0.75,
-  ambientVolume: 0.6,
-};
+const _initProfile = detectDeviceProfile(false);
+
+export const DEFAULT_SETTINGS: GraphicsSettings = _initProfile.isLowEnd
+  ? {
+      quality: 'medium',
+      resolutionScale: 0.85,
+      shadows: true,
+      shadowQuality: 'medium',
+      foliageDensity: 'medium',
+      waterQuality: 'reflective',
+      atmosphericLighting: 'enhanced',
+      anisotropy: 4,
+      drawDistance: 145,
+      fov: 74,
+      mouseSensitivity: 1.0,
+      adsSensitivity: 0.65,
+      masterVolume: 0.75,
+      ambientVolume: 0.6,
+      mobileControls: _initProfile.isMobile,
+    }
+  : {
+      quality: 'high',
+      resolutionScale: 1.0,
+      shadows: true,
+      shadowQuality: 'high',
+      foliageDensity: 'high',
+      waterQuality: 'reflective',
+      atmosphericLighting: 'enhanced',
+      anisotropy: 8,
+      drawDistance: 190,
+      fov: 74,
+      mouseSensitivity: 1.0,
+      adsSensitivity: 0.65,
+      masterVolume: 0.75,
+      ambientVolume: 0.6,
+      mobileControls: _initProfile.isMobile,
+    };
 
 export function createDefaultSave(): SavedGameState {
   return {
@@ -52,6 +74,13 @@ export function createDefaultSave(): SavedGameState {
     equippedRifleScopeId: 'scope_basic_4x32',
     equippedRifleAmmoId: 'ammo_243_soft',
     equippedShotgunAmmoId: 'ammo_12g_birdshot',
+    equippedAmmoByCaliber: {
+      '.243 / .308': 'ammo_243_soft',
+      '12 Gauge': 'ammo_12g_birdshot',
+      ".45-70 Gov't": 'ammo_4570_flatnose',
+      '.338 Win Mag': 'ammo_338_magnum',
+      'Carbon Arrow': 'ammo_arrow_broadhead',
+    },
     savedAnimals: [],
     harvestHistory: [],
     taxidermyMounts: [],
@@ -88,6 +117,12 @@ export function loadSavedGame(): SavedGameState | null {
     return {
       ...def,
       ...parsed,
+      equippedAmmoByCaliber: {
+        ...def.equippedAmmoByCaliber,
+        ...(parsed.equippedAmmoByCaliber || {}),
+        '.243 / .308': parsed.equippedRifleAmmoId || def.equippedRifleAmmoId,
+        '12 Gauge': parsed.equippedShotgunAmmoId || def.equippedShotgunAmmoId,
+      },
       stats: { ...def.stats, ...(parsed.stats || {}) },
       settings: mergedSettings,
       missions: parsed.missions && parsed.missions.length > 0 ? parsed.missions : def.missions,

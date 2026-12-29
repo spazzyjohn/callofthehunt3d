@@ -9,18 +9,34 @@ export type SpeciesId =
   | 'reindeer'
   | 'elk'
   | 'moose'
+  | 'white_tailed_deer'
+  | 'axis_deer'
+  | 'mule_deer'
   | 'red_fox'
   | 'arctic_fox'
+  | 'coyote'
   | 'european_badger'
   | 'european_hare'
   | 'rabbit'
   | 'wild_boar'
   | 'grey_wolf'
   | 'pine_marten'
+  | 'bison'
+  | 'mountain_lion'
+  | 'bobcat'
+  | 'brown_bear'
+  | 'black_bear'
+  | 'bighorn_sheep'
+  | 'mountain_goat'
+  | 'pronghorn'
   | 'mallard_duck'
   | 'pheasant'
+  | 'wild_turkey'
   | 'wood_pigeon'
-  | 'canada_goose';
+  | 'canada_goose'
+  | 'snow_goose'
+  | 'ptarmigan'
+  | 'golden_eagle';
 
 export type HabitatType = 'forest' | 'meadow' | 'lake' | 'mountain' | 'marsh';
 
@@ -71,6 +87,7 @@ export interface SpeciesSpec {
   weightKgRange: [number, number];
   maleWeightMult: number;
   hasAntlers: boolean;
+  hasHorns?: boolean;
   hasTusks?: boolean;
   canSwim: boolean;
   canFly: boolean;
@@ -86,9 +103,28 @@ export interface SpeciesSpec {
   peakActivityHours: [number, number]; // e.g. [5, 10] dawn/morning
 }
 
-export type EquipmentCategory = 'weapon' | 'ammo' | 'scope' | 'caller' | 'equipment' | 'consumable' | 'cosmetic';
+export type EquipmentCategory =
+  | 'weapon'
+  | 'ammo'
+  | 'scope'
+  | 'caller'
+  | 'equipment'
+  | 'consumable'
+  | 'cosmetic'
+  | 'vehicle';
 
-export type WeaponModelType = 'rifle_tikka' | 'shotgun_double' | 'rifle_magnum' | 'shotgun_coach';
+export type WeaponModelType =
+  | 'rifle_tikka'
+  | 'shotgun_double'
+  | 'rifle_magnum'
+  | 'shotgun_coach'
+  | 'rifle_lever'
+  | 'rifle_338'
+  | 'shotgun_pump'
+  | 'bow_compound'
+  | 'rifle_375'
+  | 'rifle_223'
+  | 'shotgun_semi';
 
 export interface GameItem {
   id: string;
@@ -103,7 +139,7 @@ export interface GameItem {
   weaponType?: WeaponModelType;
   caliber?: string;
   magSize?: number;
-  fireMode?: 'bolt' | 'break';
+  fireMode?: 'bolt' | 'break' | 'lever' | 'pump' | 'bow';
   baseDamage?: number;
   effectiveRange?: number;
   recoil?: number;
@@ -123,6 +159,11 @@ export interface GameItem {
   callerLabel?: string;
   // Cosmetic specific
   finishStyle?: 'walnut' | 'synthetic' | 'camo' | 'blued';
+  cosmeticType?: 'hat' | 'jacket' | 'trousers' | 'boots' | 'gloves' | 'backpack' | 'finish';
+  colorHex?: string;
+  // Vehicle specific
+  vehicleKind?: 'atv' | 'boat';
+  vehicleVariant?: 'ranger' | 'pro' | 'row' | 'skiff' | 'duck';
 }
 
 export interface InventoryEntry {
@@ -302,6 +343,45 @@ export interface GraphicsSettings {
   adsSensitivity: number; // 0.2..1.5
   masterVolume: number; // 0..1
   ambientVolume: number; // 0..1
+  mobileControls: boolean;
+  gamepadSupport?: boolean;
+}
+
+export type AvatarHeadShape = 'round' | 'oval' | 'square';
+
+export interface MultiplayerPlayerState {
+  id: string;
+  name: string;
+  color: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  crouching: boolean;
+  aiming: boolean;
+  grounded?: boolean;
+  reloading?: boolean;
+  moveSpeed?: number;
+  equippedTool: string;
+  hatId?: string;
+  jacketId?: string;
+  trousersId?: string;
+  bootsId?: string;
+  glovesId?: string;
+  backpackId?: string;
+  headShape?: AvatarHeadShape;
+  skinTone?: string;
+  updatedAt: number;
+}
+
+export interface MultiplayerRoomInfo {
+  roomCode: string;
+  playerId: string;
+  hostId: string;
+  players: MultiplayerPlayerState[];
+  weather: WeatherCondition;
+  harvestedAnimalIds: string[];
 }
 
 export interface SavedGameState {
@@ -313,10 +393,19 @@ export interface SavedGameState {
   inventory: InventoryEntry[];
   hotbar: (string | null)[]; // length 5
   activeHotbarIndex: number;
-  equippedRifleFinish: 'walnut' | 'synthetic';
+  equippedRifleFinish: 'walnut' | 'synthetic' | 'camo' | 'blued';
   equippedRifleScopeId: string;
   equippedRifleAmmoId: string;
   equippedShotgunAmmoId: string;
+  equippedAmmoByCaliber?: Record<string, string>;
+  equippedHat?: string;
+  equippedJacket?: string;
+  equippedTrousers?: string;
+  equippedBoots?: string;
+  equippedGloves?: string;
+  equippedBackpack?: string;
+  avatarHeadShape?: AvatarHeadShape;
+  avatarSkinTone?: string;
   savedAnimals: HarvestData[]; // max 10
   harvestHistory: HarvestData[];
   taxidermyMounts: TaxidermyMount[];
@@ -326,3 +415,4 @@ export interface SavedGameState {
   stats: PlayerStats;
   settings: GraphicsSettings;
 }
+

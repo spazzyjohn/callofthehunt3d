@@ -437,20 +437,22 @@ class WildernessAudioEngine {
         o.stop(now + off + 0.17);
       });
     } else {
-      // Goose / boar
+      // Goose / boar / big game horn
       osc.type = 'sawtooth';
       const f = this.ctx.createBiquadFilter();
       f.type = 'bandpass';
-      f.frequency.value = callerId === 'caller_goose' ? 780 : 280;
-      osc.frequency.setValueAtTime(callerId === 'caller_goose' ? 420 : 120, now);
-      osc.frequency.exponentialRampToValueAtTime(callerId === 'caller_goose' ? 580 : 88, now + 0.35);
+      const isGoose = callerId === 'caller_goose';
+      const isBigGame = callerId === 'caller_big_game';
+      f.frequency.value = isGoose ? 780 : isBigGame ? 360 : 280;
+      osc.frequency.setValueAtTime(isGoose ? 420 : isBigGame ? 165 : 120, now);
+      osc.frequency.exponentialRampToValueAtTime(isGoose ? 580 : isBigGame ? 115 : 88, now + (isBigGame ? 0.55 : 0.35));
       g.gain.setValueAtTime(0.16, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+      g.gain.exponentialRampToValueAtTime(0.001, now + (isBigGame ? 0.6 : 0.42));
       osc.connect(f);
       f.connect(g);
       g.connect(this.masterGain);
       osc.start(now);
-      osc.stop(now + 0.45);
+      osc.stop(now + (isBigGame ? 0.65 : 0.45));
     }
   }
 
@@ -477,6 +479,29 @@ class WildernessAudioEngine {
       g.connect(this.ambientGain);
       osc.start(now);
       osc.stop(now + 1.5);
+    } else if (speciesId === 'bison' || speciesId === 'brown_bear') {
+      osc.frequency.setValueAtTime(95, now);
+      osc.frequency.exponentialRampToValueAtTime(62, now + 0.65);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.09 * attenuation, now + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+      osc.connect(f);
+      f.connect(g);
+      g.connect(this.ambientGain);
+      osc.start(now);
+      osc.stop(now + 0.75);
+    } else if (speciesId === 'golden_eagle' || speciesId === 'mountain_lion') {
+      osc.type = speciesId === 'golden_eagle' ? 'triangle' : 'sawtooth';
+      osc.frequency.setValueAtTime(speciesId === 'golden_eagle' ? 1650 : 620, now);
+      osc.frequency.exponentialRampToValueAtTime(speciesId === 'golden_eagle' ? 980 : 340, now + 0.42);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.06 * attenuation, now + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+      osc.connect(f);
+      f.connect(g);
+      g.connect(this.ambientGain);
+      osc.start(now);
+      osc.stop(now + 0.48);
     } else {
       osc.frequency.setValueAtTime(340, now);
       osc.frequency.exponentialRampToValueAtTime(190, now + 0.35);
@@ -605,6 +630,216 @@ class WildernessAudioEngine {
     lp.connect(g);
     g.connect(this.masterGain);
     src.start(now);
+  }
+
+  public playBowRelease() {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    // Crisp string twang + carbon shaft air whoosh
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(165, now);
+    osc.frequency.exponentialRampToValueAtTime(72, now + 0.14);
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.18);
+
+    const dur = 0.2;
+    const buf = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * dur), this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) {
+      const t = i / this.ctx.sampleRate;
+      d[i] = (Math.random() * 2 - 1) * Math.exp(-t * 14);
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1850, now);
+    bp.frequency.exponentialRampToValueAtTime(720, now + 0.18);
+    bp.Q.value = 1.6;
+    const ng = this.ctx.createGain();
+    ng.gain.value = 0.22;
+    src.connect(bp);
+    bp.connect(ng);
+    ng.connect(this.masterGain);
+    src.start(now);
+  }
+  // Continuous Vehicle Audio (ATV engine, outboard motorboat, wake hiss, oar strokes)
+  private vehicleNodes: {
+    gain: GainNode;
+    osc1: OscillatorNode;
+    osc2: OscillatorNode;
+    lfo: OscillatorNode;
+    lfoGain: GainNode;
+    filter: BiquadFilterNode;
+    wakeGain: GainNode;
+    wakeFilter: BiquadFilterNode;
+  } | null = null;
+  private lastOarStrokeTime = 0;
+
+  private ensureVehicleNodes() {
+    if (!this.ctx || !this.masterGain || this.vehicleNodes) return;
+    const ctx = this.ctx;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 260;
+    filter.Q.value = 1.6;
+
+    const osc1 = ctx.createOscillator();
+    osc1.type = 'sawtooth';
+    osc1.frequency.value = 48;
+    const osc2 = ctx.createOscillator();
+    osc2.type = 'triangle';
+    osc2.frequency.value = 96;
+
+    const osc2Gain = ctx.createGain();
+    osc2Gain.gain.value = 0.45;
+
+    // Gentle engine chug / putt-putt amplitude modulation
+    const lfo = ctx.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.value = 9;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 8;
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc1.frequency);
+
+    osc1.connect(filter);
+    osc2.connect(osc2Gain);
+    osc2Gain.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+
+    // Water wake splash hiss (used when sailing boats across water)
+    const bufLen = ctx.sampleRate * 2;
+    const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) d[i] = Math.random() * 2 - 1;
+    const wakeSrc = ctx.createBufferSource();
+    wakeSrc.buffer = buf;
+    wakeSrc.loop = true;
+    const wakeFilter = ctx.createBiquadFilter();
+    wakeFilter.type = 'bandpass';
+    wakeFilter.frequency.value = 620;
+    wakeFilter.Q.value = 0.85;
+    const wakeGain = ctx.createGain();
+    wakeGain.gain.value = 0;
+    wakeSrc.connect(wakeFilter);
+    wakeFilter.connect(wakeGain);
+    wakeGain.connect(this.masterGain);
+
+    osc1.start();
+    osc2.start();
+    lfo.start();
+    wakeSrc.start();
+
+    this.vehicleNodes = { gain, osc1, osc2, lfo, lfoGain, filter, wakeGain, wakeFilter };
+  }
+
+  public playOarStroke() {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const dur = 0.42;
+    const len = Math.floor(this.ctx.sampleRate * dur);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const t = i / len;
+      const env = Math.sin(t * Math.PI) * (1 - t * 0.35);
+      d[i] = (Math.random() * 2 - 1) * env;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(520, now);
+    bp.frequency.exponentialRampToValueAtTime(980, now + dur * 0.45);
+    bp.frequency.exponentialRampToValueAtTime(340, now + dur);
+    bp.Q.value = 1.1;
+    const g = this.ctx.createGain();
+    g.gain.value = 0.14;
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+  }
+
+  public updateVehicleAudio(
+    kind: 'atv' | 'boat_motor' | 'boat_row' | null,
+    speedRatio: number,
+    throttleAbs: number,
+    onWater: boolean
+  ) {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (!kind) {
+      if (this.vehicleNodes) {
+        this.vehicleNodes.gain.gain.setTargetAtTime(0, now, 0.12);
+        this.vehicleNodes.wakeGain.gain.setTargetAtTime(0, now, 0.12);
+      }
+      return;
+    }
+
+    const sr = Math.max(0, Math.min(1, speedRatio));
+    const th = Math.max(0, Math.min(1, throttleAbs));
+
+    if (kind === 'boat_row') {
+      if (this.vehicleNodes) {
+        this.vehicleNodes.gain.gain.setTargetAtTime(0, now, 0.1);
+        this.vehicleNodes.wakeGain.gain.setTargetAtTime(onWater ? sr * 0.055 : 0, now, 0.15);
+        this.vehicleNodes.wakeFilter.frequency.setTargetAtTime(480 + sr * 420, now, 0.15);
+      }
+      if (sr > 0.14 && now - this.lastOarStrokeTime > 1.12 - sr * 0.25) {
+        this.lastOarStrokeTime = now;
+        if (onWater) this.playOarStroke();
+      }
+      return;
+    }
+
+    this.ensureVehicleNodes();
+    const v = this.vehicleNodes;
+    if (!v) return;
+
+    if (kind === 'atv') {
+      // Warm single-cylinder 4x4 ATV idle & revving rumble
+      const baseHz = 44 + sr * 72 + th * 18;
+      v.osc1.type = 'sawtooth';
+      v.osc2.type = 'triangle';
+      v.osc1.frequency.setTargetAtTime(baseHz, now, 0.08);
+      v.osc2.frequency.setTargetAtTime(baseHz * 2.01, now, 0.08);
+      v.lfo.frequency.setTargetAtTime(11 + sr * 18, now, 0.08);
+      v.lfoGain.gain.setTargetAtTime(6 + sr * 9, now, 0.08);
+      v.filter.frequency.setTargetAtTime(210 + sr * 460 + th * 160, now, 0.09);
+      v.filter.Q.setTargetAtTime(1.8, now, 0.08);
+      v.gain.gain.setTargetAtTime(0.055 + sr * 0.075 + th * 0.025, now, 0.09);
+      v.wakeGain.gain.setTargetAtTime(sr * 0.025, now, 0.12);
+      v.wakeFilter.frequency.setTargetAtTime(340 + sr * 380, now, 0.12);
+    } else {
+      // Throaty low aquatic outboard boat motor chug + water wake hiss
+      const baseHz = 36 + sr * 52 + th * 14;
+      v.osc1.type = 'sawtooth';
+      v.osc2.type = 'sine';
+      v.osc1.frequency.setTargetAtTime(baseHz, now, 0.1);
+      v.osc2.frequency.setTargetAtTime(baseHz * 0.5, now, 0.1);
+      v.lfo.frequency.setTargetAtTime(6.5 + sr * 13, now, 0.1);
+      v.lfoGain.gain.setTargetAtTime(7 + sr * 6, now, 0.1);
+      v.filter.frequency.setTargetAtTime(165 + sr * 310 + th * 95, now, 0.11);
+      v.filter.Q.setTargetAtTime(2.2, now, 0.1);
+      v.gain.gain.setTargetAtTime(0.048 + sr * 0.068 + th * 0.02, now, 0.11);
+      v.wakeGain.gain.setTargetAtTime(onWater ? 0.015 + sr * 0.075 : sr * 0.03, now, 0.15);
+      v.wakeFilter.frequency.setTargetAtTime(onWater ? 640 + sr * 620 : 320, now, 0.15);
+    }
+  }
+
+  public stopVehicleAudio() {
+    this.updateVehicleAudio(null, 0, 0, false);
   }
 }
 

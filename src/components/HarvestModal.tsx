@@ -1,9 +1,63 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { ScanLine, Award, Bookmark, DollarSign, ShieldAlert } from 'lucide-react';
+import { ScanLine, Award, Bookmark, DollarSign, ShieldAlert, Info } from 'lucide-react';
 import { buildArticulatedAnimal } from '../engine/animals';
-import { HarvestData } from '../types/game';
+import { AnatomicalZone, HarvestData } from '../types/game';
+
+const ANATOMY_INFO: Record<
+  AnatomicalZone,
+  { label: string; color: string; rating: string; summary: string }
+> = {
+  heart: {
+    label: 'Heart',
+    color: '#dc2626',
+    rating: 'Instant Vital',
+    summary: 'Tucked low in the chest just behind the shoulder elbow. Produces rapid, ethical drops with maximum quick-kill bonus.',
+  },
+  lungs: {
+    label: 'Lungs',
+    color: '#f472b6',
+    rating: 'Double-Vital Target',
+    summary: 'Broadest vital target in the upper-middle ribcage behind the shoulder blade. Reliable broadside placement at long range.',
+  },
+  liver: {
+    label: 'Liver',
+    color: '#c084fc',
+    rating: 'Delayed Vital',
+    summary: 'Located behind the diaphragm just aft of the lungs. Causes moderate bleed rate; animal may travel a short distance.',
+  },
+  brain: {
+    label: 'Brain',
+    color: '#facc15',
+    rating: 'Precision CNS',
+    summary: 'Instant incapacitation, though small and risks trophy skull damage if poorly aligned. Reserved for close, stationary shots.',
+  },
+  spine: {
+    label: 'Spine',
+    color: '#eab308',
+    rating: 'CNS Paralysis',
+    summary: 'High along the backline beneath the vertebrae. Anchors the animal immediately; follow-up chest shot recommended if needed.',
+  },
+  neck: {
+    label: 'Neck',
+    color: '#fb923c',
+    rating: 'High-Risk',
+    summary: 'Carries major arteries and cervical vertebrae. Narrow margin for error compared to the broadside heart-lung pocket.',
+  },
+  flesh: {
+    label: 'Flesh / Muscle',
+    color: '#94a3b8',
+    rating: 'Non-Vital',
+    summary: 'Non-lethal hit outside vital cavities. Leaves light blood tracks; aim slightly forward and lower behind the front leg.',
+  },
+  limb: {
+    label: 'Limb / Leg',
+    color: '#64748b',
+    rating: 'Non-Vital',
+    summary: 'Striking a leg wounds the animal without stopping vital function. Wait for a clear broadside profile before firing.',
+  },
+};
 
 interface HarvestModalProps {
   harvest: HarvestData;
@@ -24,11 +78,14 @@ export const HarvestModal: React.FC<HarvestModalProps> = ({
 }) => {
   const viewportRef = useRef<HTMLDivElement>(null);
   const [xray, setXray] = useState(false);
-  const xraySetterRef = useRef<((v: boolean) => void) | null>(null);
+  const [selectedZone, setSelectedZone] = useState<AnatomicalZone>(
+    harvest.hits[0]?.zone || 'lungs'
+  );
+  const xraySetterRef = useRef<((v: boolean, focusZone?: AnatomicalZone) => void) | null>(null);
 
   useEffect(() => {
-    xraySetterRef.current?.(xray);
-  }, [xray]);
+    xraySetterRef.current?.(xray, selectedZone);
+  }, [xray, selectedZone]);
 
   useEffect(() => {
     const container = viewportRef.current;
@@ -90,46 +147,78 @@ export const HarvestModal: React.FC<HarvestModalProps> = ({
     rig.applyTaxidermyPose('alert', false);
     scene.add(rig.root);
 
-    // Bullet Wound Trajectory Tubes & Impact Points inside X-Ray view
+    // Bullet Wound Trajectory Cavitation Cones, Oriented Entry Rings & Exit Markers inside X-Ray view
     const woundGroup = new THREE.Group();
+    const woundPulseTargets: THREE.Mesh[] = [];
     const hitZones = harvest.hits.map((h) => h.zone);
     harvest.hits.forEach((hit) => {
       const p1 = new THREE.Vector3(...hit.entryLocal);
       const p2 = new THREE.Vector3(...hit.exitLocal);
       const color = hit.isVital ? 0xff2a2a : 0xfacc15;
-      const dist = Math.max(0.12, p1.distanceTo(p2));
+      const dist = Math.max(0.16, p1.distanceTo(p2));
       const mid = p1.clone().add(p2).multiplyScalar(0.5);
-      const dir = p2.clone().sub(p1).normalize();
+      const dir = p2.clone().sub(p1);
+      if (dir.lengthSq() < 0.0001) dir.set(0, 0, 1);
+      dir.normalize();
+      const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
 
+      // Core trajectory beam
       const tube = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.012, 0.008, dist, 8),
-        new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.95 })
+        new THREE.CylinderGeometry(0.009, 0.007, dist, 10),
+        new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.96 })
       );
       tube.position.copy(mid);
-      tube.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      tube.quaternion.copy(quat);
       tube.renderOrder = 60;
 
+      // Translucent temporary cavitation cone widening along internal path
+      const cavity = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.012, 0.044, dist * 0.9, 12, 1, true),
+        new THREE.MeshBasicMaterial({
+          color,
+          depthTest: false,
+          transparent: true,
+          opacity: 0.24,
+          side: THREE.DoubleSide,
+        })
+      );
+      cavity.position.copy(mid);
+      cavity.quaternion.copy(quat);
+      cavity.renderOrder = 58;
+      woundPulseTargets.push(cavity);
+
+      // Oriented impact entry halo ring
+      const entryRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.036, 0.006, 8, 20),
+        new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.95 })
+      );
+      entryRing.position.copy(p1);
+      entryRing.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
+      entryRing.renderOrder = 62;
+      woundPulseTargets.push(entryRing);
+
       const entryDot = new THREE.Mesh(
-        new THREE.SphereGeometry(0.036, 10, 10),
+        new THREE.SphereGeometry(0.022, 10, 10),
         new THREE.MeshBasicMaterial({ color, depthTest: false })
       );
       entryDot.position.copy(p1);
-      entryDot.renderOrder = 61;
+      entryDot.renderOrder = 63;
 
       const exitDot = new THREE.Mesh(
-        new THREE.SphereGeometry(0.024, 10, 10),
-        new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false })
+        new THREE.SphereGeometry(0.018, 10, 10),
+        new THREE.MeshBasicMaterial({ color: 0xe2e8f0, depthTest: false })
       );
       exitDot.position.copy(p2);
-      exitDot.renderOrder = 61;
+      exitDot.renderOrder = 62;
 
-      woundGroup.add(tube, entryDot, exitDot);
+      woundGroup.add(cavity, tube, entryRing, entryDot, exitDot);
     });
     woundGroup.visible = false;
     rig.root.add(woundGroup);
 
-    xraySetterRef.current = (enabled: boolean) => {
-      rig.setXrayMode(enabled, hitZones);
+    xraySetterRef.current = (enabled: boolean, focusZone?: AnatomicalZone) => {
+      const highlightSet = focusZone ? Array.from(new Set([...hitZones, focusZone])) : hitZones;
+      rig.setXrayMode(enabled, highlightSet);
       woundGroup.visible = enabled;
     };
 
@@ -171,9 +260,17 @@ export const HarvestModal: React.FC<HarvestModalProps> = ({
 
     let frameId = 0;
     let disposed = false;
+    let pulseClock = 0;
     const renderTick = () => {
       if (disposed) return;
+      pulseClock += 0.08;
       if (!dragging) orbitYaw += 0.004;
+      if (woundGroup.visible) {
+        const sPulse = 1 + Math.sin(pulseClock * 2.2) * 0.1;
+        for (const m of woundPulseTargets) {
+          m.scale.setScalar(sPulse);
+        }
+      }
       camera.position.set(
         center.x + Math.sin(orbitYaw) * Math.cos(orbitPitch) * orbitDist,
         center.y + Math.sin(orbitPitch) * orbitDist,
@@ -206,48 +303,71 @@ export const HarvestModal: React.FC<HarvestModalProps> = ({
   const firstHit = harvest.hits[0];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 pointer-events-auto">
-      <div className="w-full max-w-5xl bg-[#111713] border border-white/15 grid grid-cols-1 lg:grid-cols-12 overflow-hidden shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2 sm:p-4 pointer-events-auto">
+      <div className="w-full max-w-5xl max-h-[94dvh] bg-[#111713] border border-white/15 grid grid-cols-1 lg:grid-cols-12 overflow-y-auto lg:overflow-hidden shadow-2xl">
         {/* Left: Interactive 3D Animal + X-Ray Viewport */}
-        <div className="lg:col-span-7 relative min-h-[380px] lg:min-h-[520px] bg-[#0d120e] border-b lg:border-b-0 lg:border-r border-white/10">
+        <div className="lg:col-span-7 relative min-h-[260px] sm:min-h-[380px] lg:min-h-[520px] bg-[#0d120e] border-b lg:border-b-0 lg:border-r border-white/10">
           <div ref={viewportRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
-          <div className="absolute left-4 top-4 flex items-center gap-2">
+          <div className="absolute left-3 sm:left-4 top-3 sm:top-4 flex items-center gap-2">
             <button
               onClick={() => setXray((v) => !v)}
-              className={`px-3.5 py-2 text-xs font-semibold flex items-center gap-2 border cursor-pointer transition-colors ${
+              className={`px-3 py-1.5 sm:px-3.5 sm:py-2 text-xs font-semibold flex items-center gap-2 border cursor-pointer transition-colors ${
                 xray
-                  ? 'bg-sky-600/30 border-sky-400 text-sky-200'
+                  ? 'bg-sky-600/35 border-sky-400 text-sky-100'
                   : 'bg-[#171f19]/90 border-white/15 text-stone-200 hover:border-amber-400'
               }`}
             >
               <ScanLine className="h-4 w-4" />
-              {xray ? 'Anatomical X-Ray: ON' : 'Anatomical X-Ray View'}
+              {xray ? 'Radiographic X-Ray: ON' : 'Anatomical X-Ray View'}
             </button>
           </div>
           {xray && (
-            <div className="absolute right-4 top-4 bg-[#0b100d]/92 border border-sky-500/30 px-3 py-2 text-[11px] space-y-1 text-stone-300">
-              <div className="font-semibold text-sky-300">Internal Organs</div>
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-[#e02424]" /> Heart
-                <span className="h-2 w-2 rounded-full bg-[#e87979] ml-1" /> Lungs
+            <div className="absolute right-3 sm:right-4 top-3 sm:top-4 w-56 sm:w-64 bg-[#071117]/94 border border-sky-400/40 p-2.5 sm:p-3 text-[10px] sm:text-[11px] space-y-2 text-stone-200 shadow-xl">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-sky-300">Anatomical Breakdown</span>
+                <Info className="h-3.5 w-3.5 text-sky-400/80" />
               </div>
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-[#8f3b2e]" /> Liver
-                <span className="h-2 w-2 rounded-full bg-[#f5b7b1] ml-1" /> Brain
+              <div className="grid grid-cols-2 gap-1">
+                {(['heart', 'lungs', 'liver', 'brain', 'spine', 'neck'] as AnatomicalZone[]).map((z) => {
+                  const info = ANATOMY_INFO[z];
+                  const wasHit = harvest.hits.some((h) => h.zone === z);
+                  const active = selectedZone === z;
+                  return (
+                    <button
+                      key={z}
+                      type="button"
+                      onClick={() => setSelectedZone(z)}
+                      className={`px-2 py-1 text-left flex items-center gap-1.5 border cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-sky-600/35 border-sky-300 text-white'
+                          : 'bg-[#0b1820] border-white/10 text-stone-300 hover:border-sky-400/50'
+                      }`}
+                    >
+                      <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: info.color }} />
+                      <span className="truncate">{info.label}</span>
+                      {wasHit && <span className="ml-auto text-rose-400 font-bold">•</span>}
+                    </button>
+                  );
+                })}
               </div>
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-[#e6dfd1]" /> Spine
-                <span className="h-2 w-2 rounded-full bg-[#ff2a2a] ml-1" /> Struck / Path
+              <div className="border-t border-white/10 pt-2 space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-white">{ANATOMY_INFO[selectedZone].label}</span>
+                  <span className="text-[10px] text-amber-300">{ANATOMY_INFO[selectedZone].rating}</span>
+                </div>
+                <p className="text-[10px] leading-relaxed text-stone-300">
+                  {ANATOMY_INFO[selectedZone].summary}
+                </p>
               </div>
             </div>
           )}
-          <div className="absolute bottom-3 left-4 text-[11px] text-stone-400">
+          <div className="absolute bottom-2.5 left-3 sm:left-4 text-[11px] text-stone-400">
             Drag to rotate 3D specimen · Scroll to zoom
           </div>
         </div>
 
         {/* Right: Detailed Harvest Inspection Report & Actions */}
-        <div className="lg:col-span-5 p-6 flex flex-col justify-between space-y-5">
+        <div className="lg:col-span-5 p-4 sm:p-6 flex flex-col justify-between space-y-4 sm:space-y-5">
           <div className="space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -289,6 +409,18 @@ export const HarvestModal: React.FC<HarvestModalProps> = ({
                 <div className="text-stone-400">Shot Distance</div>
                 <div className="text-white font-mono-tabular font-medium mt-0.5">
                   {firstHit ? `${firstHit.distanceM} m` : '—'}
+                </div>
+              </div>
+              <div>
+                <div className="text-stone-400">Weapon Used</div>
+                <div className="text-white font-medium mt-0.5 truncate">
+                  {firstHit ? firstHit.weaponName : '—'}
+                </div>
+              </div>
+              <div>
+                <div className="text-stone-400">Ammunition</div>
+                <div className="text-white font-medium mt-0.5 truncate">
+                  {firstHit ? firstHit.ammoName : '—'}
                 </div>
               </div>
             </div>

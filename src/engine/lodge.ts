@@ -59,6 +59,8 @@ export function buildHuntingLodge(
   });
   const logWallMat = new THREE.MeshStandardMaterial({
     map: textures.bark,
+    normalMap: textures.barkNormal,
+    normalScale: new THREE.Vector2(0.75, 0.75),
     color: 0x714b2e,
     roughness: 0.84,
   });
@@ -105,39 +107,67 @@ export function buildHuntingLodge(
   // West Annex Wing: X in [-15, -8], Z in [-7.5, +4.5]
   // Front Porch: X in [-5, +5], Z in [+7.5, +11]
 
-  // Stone Foundation Plinths beneath decks so lodge sits solidly on terrain
-  const mainFound = new THREE.Mesh(new THREE.BoxGeometry(16.6, 0.7, 15.6), stoneMat);
-  mainFound.position.set(0, -0.22, 0);
+  // Stone Foundation Plinths strictly underneath deck slabs (y <= 0.0) so nothing overlaps or pokes through floors
+  const mainFound = new THREE.Mesh(new THREE.BoxGeometry(16.6, 0.6, 15.2), stoneMat);
+  mainFound.position.set(0, -0.3, 0);
   mainFound.receiveShadow = true;
-  const annexFound = new THREE.Mesh(new THREE.BoxGeometry(7.6, 0.7, 12.6), stoneMat);
-  annexFound.position.set(-11.5, -0.22, -1.5);
+  const annexFound = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.6, 12.2), stoneMat);
+  annexFound.position.set(-11.8, -0.3, -1.5);
   annexFound.receiveShadow = true;
-  const porchFound = new THREE.Mesh(new THREE.BoxGeometry(10.1, 0.6, 3.6), stoneMat);
-  porchFound.position.set(0, -0.2, 9.3);
+  const porchFound = new THREE.Mesh(new THREE.BoxGeometry(10.2, 0.6, 3.45), stoneMat);
+  porchFound.position.set(0, -0.3, 9.275);
   porchFound.receiveShadow = true;
   group.add(mainFound, annexFound, porchFound);
 
-  const mainDeck = new THREE.Mesh(new THREE.BoxGeometry(16.4, 0.35, 15.4), floorMat);
+  // Non-overlapping flush timber decks (all top surfaces flush at y = +0.35)
+  const mainDeck = new THREE.Mesh(new THREE.BoxGeometry(16.4, 0.35, 15.1), floorMat);
   mainDeck.position.set(0, 0.175, 0);
   mainDeck.receiveShadow = true;
   group.add(mainDeck);
 
-  const annexDeck = new THREE.Mesh(new THREE.BoxGeometry(7.4, 0.35, 12.4), floorMat);
-  annexDeck.position.set(-11.5, 0.175, -1.5);
+  const annexDeck = new THREE.Mesh(new THREE.BoxGeometry(7.0, 0.35, 12.1), floorMat);
+  annexDeck.position.set(-11.7, 0.175, -1.5);
   annexDeck.receiveShadow = true;
   group.add(annexDeck);
 
-  const porchDeck = new THREE.Mesh(new THREE.BoxGeometry(10.0, 0.3, 3.6), floorMat);
-  porchDeck.position.set(0, 0.15, 9.3);
+  const porchDeck = new THREE.Mesh(new THREE.BoxGeometry(10.0, 0.35, 3.45), floorMat);
+  porchDeck.position.set(0, 0.175, 9.275);
   porchDeck.receiveShadow = true;
   group.add(porchDeck);
 
-  // Wooden Porch Steps + Side Cheek Trim
-  for (let i = 0; i < 3; i++) {
-    const step = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.12, 0.5), floorMat);
-    step.position.set(0, 0.25 - i * 0.11, 11.2 + i * 0.48);
-    step.receiveShadow = true;
-    group.add(step);
+  // Clean Non-Clipping Front Porch Stairs (Z: 11.00 -> 12.56, cleanly between columns at x = ±2.45)
+  const stairPad = new THREE.Mesh(new THREE.BoxGeometry(4.65, 0.16, 0.72), stoneMat);
+  stairPad.position.set(0, -0.05, 12.88);
+  stairPad.receiveShadow = true;
+  group.add(stairPad);
+
+  const stairDefs = [
+    { topY: 0.265, zFront: 11.52, treadD: 0.54, riserTop: 0.205, zBack: 11.0 },
+    { topY: 0.175, zFront: 12.04, treadD: 0.54, riserTop: 0.115, zBack: 11.5 },
+    { topY: 0.085, zFront: 12.56, treadD: 0.54, riserTop: 0.025, zBack: 12.0 },
+  ];
+  for (const st of stairDefs) {
+    const tread = new THREE.Mesh(new THREE.BoxGeometry(4.24, 0.06, st.treadD), floorMat);
+    tread.position.set(0, st.topY - 0.03, st.zFront - st.treadD * 0.5);
+    tread.castShadow = !isSoftwareGl;
+    tread.receiveShadow = true;
+    group.add(tread);
+
+    const riserH = Math.max(0.05, st.riserTop + 0.08);
+    const riserD = st.zFront - 0.04 - st.zBack;
+    const riser = new THREE.Mesh(new THREE.BoxGeometry(4.12, riserH, riserD), timberBeamMat);
+    riser.position.set(0, st.riserTop - riserH * 0.5, st.zBack + riserD * 0.5);
+    riser.receiveShadow = true;
+    group.add(riser);
+  }
+  // Angled side stringer cheeks sealing both ends of the stair treads cleanly
+  for (const sx of [-2.16, 2.16]) {
+    const stringer = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.18, 1.72), timberBeamMat);
+    stringer.position.set(sx, 0.16, 11.82);
+    stringer.rotation.x = 0.21;
+    stringer.castShadow = !isSoftwareGl;
+    stringer.receiveShadow = true;
+    group.add(stringer);
   }
 
   // ==================== SEALED PITCHED ROOF SYSTEM (ZERO GAPS!) ====================
@@ -558,7 +588,7 @@ export function buildHuntingLodge(
   buildChair(-2.3, -4.5, 0.75);
   buildChair(2.3, -4.5, -0.75);
 
-  // Outfitter Shop Counter & Illuminated Display Gun Rack (East side of Main Hall)
+  // Outfitter Shop Counter, Tactical Gear Locker & Illuminated Display Gun Rack (East side of Main Hall)
   const shopCounter = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.05, 3.8), timberBeamMat);
   shopCounter.position.set(5.6, 0.88, 3.2);
   shopCounter.castShadow = !isSoftwareGl;
@@ -571,7 +601,89 @@ export function buildHuntingLodge(
   const rackBack = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.85, 2.55), velvetMat);
   rackBack.position.set(7.02, 1.5, 3.2);
   group.add(shopCounter, counterTop, counterLantern, gunRack, rackBack);
-  addBoxCollider(4.95, 7.65, 1.2, 5.2);
+
+  // Rifle mounted horizontally on Brass & Walnut Display Stand atop Shop Counter
+  const rifleDisplay = new THREE.Group();
+  rifleDisplay.position.set(5.6, 1.48, 3.95);
+  const standBase = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.05, 0.86), trimMat);
+  standBase.position.y = 0.025;
+  const cradleF = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.024, 0.22, 8), brassMat);
+  cradleF.position.set(0, 0.14, 0.28);
+  const cradleB = cradleF.clone();
+  cradleB.position.set(0, 0.13, -0.26);
+  const rStock = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.085, 0.62), floorMat);
+  rStock.position.set(0, 0.25, -0.1);
+  const rButt = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.12, 0.2), floorMat);
+  rButt.position.set(0, 0.22, -0.36);
+  rButt.rotation.x = 0.12;
+  const rBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.018, 0.68, 8), ironMat);
+  rBarrel.rotation.x = Math.PI / 2;
+  rBarrel.position.set(0, 0.29, 0.22);
+  const rScope = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.3, 8), ironMat);
+  rScope.rotation.x = Math.PI / 2;
+  rScope.position.set(0, 0.35, -0.02);
+  const rScopeRingF = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.04, 8), brassMat);
+  rScopeRingF.rotation.x = Math.PI / 2;
+  rScopeRingF.position.set(0, 0.35, 0.1);
+  const rScopeRingB = rScopeRingF.clone();
+  rScopeRingB.position.z = -0.14;
+  rifleDisplay.add(standBase, cradleF, cradleB, rStock, rButt, rBarrel, rScope, rScopeRingF, rScopeRingB);
+  group.add(rifleDisplay);
+
+  // Ammo Carton & Brass Cartridge Display Boxes on Shop Counter
+  const ammoBoxMat = new THREE.MeshStandardMaterial({ color: 0x2c422c, roughness: 0.72 });
+  const ammoBox1 = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.2), ammoBoxMat);
+  ammoBox1.position.set(5.45, 1.55, 2.55);
+  ammoBox1.rotation.y = 0.22;
+  const ammoBox2 = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.11, 0.18), brassMat);
+  ammoBox2.position.set(5.72, 1.535, 2.75);
+  ammoBox2.rotation.y = -0.18;
+  group.add(ammoBox1, ammoBox2);
+
+  // Three Vertical Rifles / Shotguns racked inside the illuminated wall display
+  for (const rz of [2.35, 3.2, 4.05]) {
+    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.56, 0.11), floorMat);
+    stock.position.set(6.95, 0.92, rz);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.019, 0.78, 8), ironMat);
+    barrel.position.set(6.95, 1.56, rz);
+    const peg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.03, 0.04), brassMat);
+    peg.position.set(6.95, 1.42, rz);
+    group.add(stock, barrel, peg);
+  }
+
+  // Steel Tactical Outfitter Gear Locker next to Display Rack (South-East wall)
+  const lockerMat = new THREE.MeshStandardMaterial({ color: 0x2c362e, roughness: 0.52, metalness: 0.58 });
+  const lockerGroup = new THREE.Group();
+  lockerGroup.position.set(7.18, 0.35, 5.65);
+  const lockerBody = new THREE.Mesh(new THREE.BoxGeometry(0.72, 2.24, 1.25), lockerMat);
+  lockerBody.position.y = 1.12;
+  lockerBody.castShadow = !isSoftwareGl;
+  const lockerCrown = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.08, 1.32), ironMat);
+  lockerCrown.position.y = 2.26;
+  const doorL = new THREE.Mesh(new THREE.BoxGeometry(0.05, 2.02, 0.54), lockerMat);
+  doorL.position.set(-0.36, 1.12, -0.3);
+  const doorR = doorL.clone();
+  doorR.position.z = 0.3;
+  const lockBar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.34, 0.04), brassMat);
+  lockBar.position.set(-0.39, 1.14, -0.02);
+  const handleR = lockBar.clone();
+  handleR.position.z = 0.05;
+  lockerGroup.add(lockerBody, lockerCrown, doorL, doorR, lockBar, handleR);
+  // Decorative vent louvers & ammo case atop locker
+  for (const vy of [1.85, 1.93, 2.01]) {
+    for (const vz of [-0.3, 0.3]) {
+      const vent = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.025, 0.34), ironMat);
+      vent.position.set(-0.37, vy, vz);
+      lockerGroup.add(vent);
+    }
+  }
+  const topAmmoCase = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.24, 0.62), ammoBoxMat);
+  topAmmoCase.position.set(0, 2.42, -0.14);
+  topAmmoCase.rotation.y = 0.16;
+  lockerGroup.add(topAmmoCase);
+  group.add(lockerGroup);
+
+  addBoxCollider(4.95, 7.65, 1.2, 6.32);
 
   // Timber Bunk / Rest Corner (Southeast corner)
   const bedFrame = new THREE.Mesh(new THREE.BoxGeometry(2.25, 0.48, 1.3), timberBeamMat);
@@ -625,7 +737,7 @@ export function buildHuntingLodge(
       const rim = new THREE.Mesh(new THREE.TorusGeometry(0.44, 0.025, 8, 24), brassMat);
       slotAnchor.add(plaque, rim);
       const mountRoot = new THREE.Group();
-      mountRoot.position.set(0, -0.06, 0.25);
+      mountRoot.position.set(0, -0.04, 0.04);
       slotAnchor.add(mountRoot);
       slotMeshes.set(slot.id, mountRoot);
     }
@@ -665,8 +777,8 @@ export function buildHuntingLodge(
       rig.applyTaxidermyPose(mount.pose, isHead);
       if (!isHead) {
         rig.root.rotation.y = mount.rotationY;
-        if (h.speciesId === 'moose' || h.speciesId === 'elk') {
-          rig.root.scale.setScalar(0.84);
+        if (h.speciesId === 'moose' || h.speciesId === 'elk' || h.speciesId === 'bison') {
+          rig.root.scale.setScalar(0.82);
         }
       } else {
         rig.root.scale.setScalar(0.78);
@@ -687,9 +799,9 @@ export function buildHuntingLodge(
   };
 
   const getFloorHeight = (x: number, z: number) => {
-    const inMain = x >= -8.0 && x <= 8.0 && z >= -7.6 && z <= 7.6;
-    const inAnnex = x >= -15.0 && x <= -8.0 && z >= -7.6 && z <= 4.5;
-    const inPorch = x >= -5.0 && x <= 5.0 && z >= 7.5 && z <= 11.0;
+    const inMain = x >= -8.1 && x <= 8.1 && z >= -7.55 && z <= 7.55;
+    const inAnnex = x >= -15.1 && x <= -8.1 && z >= -7.55 && z <= 4.55;
+    const inPorch = x >= -5.0 && x <= 5.0 && z >= 7.55 && z <= 11.0;
     if (inMain || inAnnex || inPorch) {
       return LODGE_GROUND_Y + 0.35;
     }

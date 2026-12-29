@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Backpack, Play, Settings, Smartphone, Trophy } from 'lucide-react';
+import { Backpack, LogOut, Play, Settings, Smartphone, Trophy, Users } from 'lucide-react';
 import { HarvestModal } from './components/HarvestModal';
 import { HUD } from './components/HUD';
 import { InventoryModal } from './components/InventoryModal';
@@ -9,13 +9,17 @@ import { SmartphoneModal } from './components/SmartphoneModal';
 import { TaxidermyModal } from './components/TaxidermyModal';
 import { ITEM_MAP } from './data/equipment';
 import { LODGE_SLOTS, WORLD_REGIONS } from './data/missions';
+import { SPECIES_LIST } from './data/species';
 import { createDefaultSave, loadSavedGame, resetSavedGame, saveGameState } from './data/storage';
 import { audioEngine } from './engine/audio';
+import { MultiplayerClient } from './engine/multiplayer';
 import { HudSnapshot, SimulationCallbacks, WildernessSimulation } from './engine/simulation';
 import {
   AnimalSighting,
   GraphicsSettings,
   HarvestData,
+  MultiplayerPlayerState,
+  MultiplayerRoomInfo,
   SavedGameState,
   SpeciesId,
   TaxidermyPose,
@@ -33,6 +37,9 @@ export default function App() {
   gameStateRef.current = gameState;
 
   const [modal, setModal] = useState<ActiveModal>('title');
+  const [settingsReturnModal, setSettingsReturnModal] = useState<'title' | 'none'>('none');
+  const settingsReturnModalRef = useRef<'title' | 'none'>(settingsReturnModal);
+  settingsReturnModalRef.current = settingsReturnModal;
   const modalRef = useRef<ActiveModal>(modal);
   modalRef.current = modal;
 
@@ -40,6 +47,16 @@ export default function App() {
   const [taxidermySlotId, setTaxidermySlotId] = useState<string | undefined>(undefined);
   const [notification, setNotification] = useState<{ msg: string; tone: 'info' | 'success' | 'warn' } | null>(null);
   const notifyTimerRef = useRef<number>(0);
+
+  // Co-Op Multiplayer state
+  const mpRef = useRef<MultiplayerClient | null>(null);
+  const [mpRoom, setMpRoom] = useState<MultiplayerRoomInfo | null>(null);
+  const [remotePlayers, setRemotePlayers] = useState<MultiplayerPlayerState[]>([]);
+  const [hunterName, setHunterName] = useState<string>(
+    () => localStorage.getItem('wilderness_hunter_name') || 'Ranger'
+  );
+  const [roomCodeInput, setRoomCodeInput] = useState<string>('');
+  const [mpBusy, setMpBusy] = useState<boolean>(false);
 
   const [hud, setHud] = useState<HudSnapshot>({
     stamina: 100,
@@ -70,6 +87,8 @@ export default function App() {
     headingDeg: 0,
     regionName: 'Silverpine Lodge',
     insideLodge: true,
+    inTrainingRange: false,
+    trainingStats: null,
     trackingActive: false,
     scentMaskedTimer: 0,
     staminaBoostTimer: 0,
@@ -77,6 +96,8 @@ export default function App() {
     inspectedTrack: null,
     spottedAnimalInfo: null,
     pointerLocked: false,
+    activeVehicle: null,
+    hasAtv: false,
   });
 
   const showToast = useCallback((msg: string, tone: 'info' | 'success' | 'warn' = 'info') => {
@@ -177,6 +198,47 @@ export default function App() {
     },
     [showToast, updateGameState]
   );
+
+  // Initialize Co-Op Multiplayer WebSocket Client once
+  useEffect(() => {
+    const client = new MultiplayerClient({
+      onRoomChange: (room) => {
+        setMpBusy(false);
+        setMpRoom(room);
+        if (room) {
+          simRef.current?.setWeatherPreset(room.weather);
+          if (room.harvestedAnimalIds.length > 0) {
+            simRef.current?.applyRemoteHarvestIds(room.harvestedAnimalIds);
+          }
+          showToast(`Connected to Co-Op Room ${room.roomCode}`, 'success');
+        }
+      },
+      onRemotePlayersChange: (players) => {
+        setRemotePlayers(players);
+        simRef.current?.syncRemotePlayers(players);
+      },
+      onRemoteShot: (ev) => {
+        simRef.current?.triggerRemoteShot(ev);
+      },
+      onRemoteHarvest: (animalId, name) => {
+        simRef.current?.applyRemoteHarvestIds([animalId]);
+        showToast(`${name} harvested an animal in the reserve.`, 'info');
+      },
+      onRemoteWeather: (cond) => {
+        simRef.current?.setWeatherPreset(cond);
+        showToast(`Co-Op weather shifted to ${cond}`, 'info');
+      },
+      onError: (msg) => {
+        setMpBusy(false);
+        showToast(msg, 'warn');
+      },
+    });
+    mpRef.current = client;
+    return () => {
+      client.dispose();
+      mpRef.current = null;
+    };
+  }, [showToast]);
 
   // Sync modal blocking state with 3D engine
   useEffect(() => {
@@ -299,10 +361,26 @@ export default function App() {
         });
       },
       onTogglePause: () => {
-        setModal((cur) => (cur === 'none' ? 'settings' : cur === 'settings' ? 'none' : cur));
+        setModal((cur) => {
+          if (cur === 'none') {
+            setSettingsReturnModal('none');
+            return 'settings';
+          }
+          if (cur === 'settings') return settingsReturnModalRef.current;
+          return cur;
+        });
       },
       onHotbarKey: (idx) => {
         updateGameState((prev) => ({ ...prev, activeHotbarIndex: idx }));
+      },
+      onEmitPlayerState: (st) => {
+        mpRef.current?.sendPlayerState(st);
+      },
+      onEmitPlayerShot: (shot) => {
+        mpRef.current?.sendShot(shot);
+      },
+      onEmitAnimalHarvested: (animalId) => {
+        mpRef.current?.sendHarvest(animalId);
       },
     };
 
@@ -319,12 +397,57 @@ export default function App() {
   const enterGame = () => {
     audioEngine.init();
     setModal('none');
-    setTimeout(() => simRef.current?.requestPointerLock(), 40);
+    if (!gameStateRef.current.settings.mobileControls) {
+      setTimeout(() => simRef.current?.requestPointerLock(), 40);
+    }
   };
 
   const closeModalToGame = () => {
     setModal('none');
-    setTimeout(() => simRef.current?.requestPointerLock(), 40);
+    if (!gameStateRef.current.settings.mobileControls) {
+      setTimeout(() => simRef.current?.requestPointerLock(), 40);
+    }
+  };
+
+  const returnToMainMenu = () => {
+    simRef.current?.exitPointerLock();
+    setModal('title');
+  };
+
+  const hostCoopRoom = async () => {
+    const cleanName = hunterName.trim().slice(0, 18) || 'Ranger';
+    localStorage.setItem('wilderness_hunter_name', cleanName);
+    setMpBusy(true);
+    const pos = simRef.current?.getPlayerPosition();
+    await mpRef.current?.createRoom(cleanName, hud.weather.condition, {
+      x: pos?.x ?? 0,
+      y: 2.1,
+      z: pos?.z ?? 9.6,
+      yaw: pos?.yaw ?? 0,
+    });
+  };
+
+  const joinCoopRoom = async () => {
+    const cleanCode = roomCodeInput.trim().toUpperCase();
+    if (cleanCode.length < 3) {
+      showToast('Enter a valid Co-Op room code first.', 'warn');
+      return;
+    }
+    const cleanName = hunterName.trim().slice(0, 18) || 'Ranger';
+    localStorage.setItem('wilderness_hunter_name', cleanName);
+    setMpBusy(true);
+    const pos = simRef.current?.getPlayerPosition();
+    await mpRef.current?.joinRoom(cleanName, cleanCode, {
+      x: pos?.x ?? 0,
+      y: 2.1,
+      z: pos?.z ?? 9.6,
+      yaw: pos?.yaw ?? 0,
+    });
+  };
+
+  const leaveCoopRoom = () => {
+    mpRef.current?.leaveRoom();
+    showToast('Left Co-Op room — switched to Solo expedition.', 'info');
   };
 
   const finalizeHarvestRecord = (harvest: HarvestData, animalId: string, mode: 'sell' | 'save' | 'taxidermy') => {
@@ -386,9 +509,13 @@ export default function App() {
         ? prev.inventory.map((i) => (i.itemId === itemId ? { ...i, quantity: i.quantity + addQty } : i))
         : [...prev.inventory, { itemId, quantity: addQty }];
 
-      // Auto-apply synthetic stock if bought
+      // Auto-apply newly purchased rifle stock finish
       const nextFinish =
-        item.category === 'cosmetic' && (item.finishStyle === 'synthetic' || item.finishStyle === 'walnut')
+        item.category === 'cosmetic' &&
+        (item.finishStyle === 'synthetic' ||
+          item.finishStyle === 'walnut' ||
+          item.finishStyle === 'camo' ||
+          item.finishStyle === 'blued')
           ? item.finishStyle
           : prev.equippedRifleFinish;
 
@@ -400,7 +527,13 @@ export default function App() {
       };
     });
     audioEngine.playUiClick();
-    showToast(`Purchased ${item.name}`, 'success');
+    if (item.vehicleKind === 'atv') {
+      showToast(`Purchased ${item.name} — Press [V] outdoors to summon it!`, 'success');
+    } else if (item.vehicleKind === 'boat') {
+      showToast(`Purchased ${item.name} — Moored & upgraded at Heron Lake pier!`, 'success');
+    } else {
+      showToast(`Purchased ${item.name}`, 'success');
+    }
   };
 
   const handleMountAnimal = (harvestId: string, slotId: string, pose: TaxidermyPose) => {
@@ -442,28 +575,48 @@ export default function App() {
           hud={hud}
           gameState={gameState}
           notification={notification}
+          remotePlayers={remotePlayers}
+          roomCode={mpRoom?.roomCode || null}
           onSelectHotbar={(idx) => updateGameState((p) => ({ ...p, activeHotbarIndex: idx }))}
           onResumePointerLock={() => simRef.current?.requestPointerLock()}
+          onOpenPhone={() => setModal('phone')}
+          onOpenPause={() => {
+            setSettingsReturnModal('none');
+            setModal('settings');
+          }}
+          onTouchMove={(strafe, fwd, sprint) => simRef.current?.setTouchMove(strafe, fwd, sprint)}
+          onTouchLook={(dx, dy) => simRef.current?.addTouchLook(dx, dy)}
+          onTouchPrimary={() => simRef.current?.triggerTouchPrimary()}
+          onTouchAim={(aim) => simRef.current?.setTouchAim(aim)}
+          onTouchReload={() => simRef.current?.triggerTouchReload()}
+          onTouchCrouch={() => simRef.current?.toggleTouchCrouch()}
+          onTouchJump={() => simRef.current?.triggerTouchJump()}
+          onTouchTrack={() => simRef.current?.toggleTouchTrack()}
+          onTouchInteract={() => simRef.current?.triggerTouchInteract()}
+          onTouchZoom={(d) => simRef.current?.adjustTouchZoom(d)}
+          onTouchLaunchClay={() => simRef.current?.launchTrainingClay(false)}
+          onSummonBoat={() => simRef.current?.summonBoat()}
+          onSummonAtv={() => simRef.current?.summonAtv()}
         />
       )}
 
       {/* Title / Launch Screen Over Live 3D Lodge View */}
       {modal === 'title' && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-gradient-to-t from-black/80 via-black/45 to-black/35 p-6">
-          <div className="max-w-xl w-full bg-[#0f1511]/92 border border-white/15 p-8 space-y-6 shadow-2xl">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-gradient-to-t from-black/80 via-black/45 to-black/35 p-3 sm:p-6">
+          <div className="max-w-xl w-full max-h-[94dvh] overflow-y-auto bg-[#0f1511]/94 border border-white/15 p-5 sm:p-8 space-y-5 shadow-2xl">
             <div>
-              <div className="text-xs font-medium tracking-widest uppercase text-amber-400">
-                Silverpine Reserve · 20 Wildlife Species
+              <div className="text-[11px] sm:text-xs font-medium tracking-widest uppercase text-amber-400">
+                Silverpine Reserve · {SPECIES_LIST.length} Wildlife Species
               </div>
-              <h1 className="font-display text-5xl md:text-6xl font-bold tracking-tight text-white mt-1">
+              <h1 className="font-display text-4xl sm:text-6xl font-bold tracking-tight text-white mt-1">
                 WILDERNESS HUNTER
               </h1>
-              <p className="text-sm text-stone-300 mt-3 leading-relaxed">
-                Explore dense pine forests, alpine ridges, and reflective lakes. Track 20 articulated species, read the wind, harvest trophies, and build your interactive taxidermy lodge.
+              <p className="text-xs sm:text-sm text-stone-300 mt-2.5 leading-relaxed">
+                Explore dense pine forests, sunlit prairies, crimson canyons, alpine ridges, and reflective lakes. Track {SPECIES_LIST.length} wildlife species, hunt Solo or Co-Op, and build your taxidermy lodge.
               </p>
             </div>
 
-            <div className="grid grid-cols-3 gap-3 text-xs bg-[#161f18] border border-white/10 p-3.5 font-mono-tabular">
+            <div className="grid grid-cols-3 gap-2.5 sm:gap-3 text-xs bg-[#161f18] border border-white/10 p-3 font-mono-tabular">
               <div>
                 <div className="text-stone-400">Balance</div>
                 <div className="text-amber-400 font-bold text-sm mt-0.5">${gameState.money.toLocaleString()}</div>
@@ -478,16 +631,90 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex flex-col sm:flex-row gap-3">
+            {/* Co-Op Multiplayer Lobby Panel */}
+            <div className="bg-[#141d16] border border-white/10 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-stone-200">
+                  <Users className="h-4 w-4 text-emerald-400" />
+                  <span>Co-Op Multiplayer Hunt</span>
+                </div>
+                {mpRoom && (
+                  <span className="text-[11px] font-mono-tabular text-emerald-300 font-semibold">
+                    Room {mpRoom.roomCode} · {remotePlayers.length + 1} Hunters
+                  </span>
+                )}
+              </div>
+
+              {mpRoom ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="text-stone-300">
+                    Share code <span className="font-mono-tabular font-bold text-amber-300">{mpRoom.roomCode}</span> with friends to hunt together.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={leaveCoopRoom}
+                    className="px-2.5 py-1 bg-rose-950/70 hover:bg-rose-900/80 border border-rose-500/40 text-rose-200 flex items-center gap-1 cursor-pointer"
+                  >
+                    <LogOut className="h-3.5 w-3.5" /> Leave Room
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <input
+                    type="text"
+                    value={hunterName}
+                    onChange={(e) => setHunterName(e.target.value)}
+                    placeholder="Hunter Name"
+                    maxLength={18}
+                    className="sm:col-span-4 px-2.5 py-2 bg-[#0d130f] border border-white/15 text-xs text-white focus:outline-none focus:border-amber-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={mpBusy}
+                    onClick={hostCoopRoom}
+                    className="sm:col-span-3 px-3 py-2 bg-emerald-700/80 hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {mpBusy ? 'Connecting...' : 'Host Room'}
+                  </button>
+                  <div className="sm:col-span-5 flex gap-1.5">
+                    <input
+                      type="text"
+                      value={roomCodeInput}
+                      onChange={(e) => setRoomCodeInput(e.target.value.toUpperCase())}
+                      placeholder="Code (e.g. X4K9)"
+                      maxLength={6}
+                      className="min-w-0 flex-1 px-2.5 py-2 bg-[#0d130f] border border-white/15 text-xs font-mono-tabular uppercase text-white focus:outline-none focus:border-amber-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={mpBusy}
+                      onClick={joinCoopRoom}
+                      className="px-3 py-2 bg-[#1c2820] hover:bg-[#25352a] border border-white/15 text-amber-300 text-xs font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      Join
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3">
               <button
                 onClick={enterGame}
                 className="flex-1 py-3.5 px-6 bg-amber-600 hover:bg-amber-500 text-white text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors"
               >
                 <Play className="h-4 w-4 fill-current" />
-                {gameState.stats.distanceTravelledM > 5 ? 'Continue Expedition' : 'Enter Lodge & Hunt'}
+                {mpRoom
+                  ? `Launch Co-Op (${mpRoom.roomCode})`
+                  : gameState.stats.distanceTravelledM > 5
+                  ? 'Continue Expedition'
+                  : 'Enter Lodge & Hunt'}
               </button>
               <button
-                onClick={() => setModal('settings')}
+                onClick={() => {
+                  setSettingsReturnModal('title');
+                  setModal('settings');
+                }}
                 className="py-3.5 px-5 bg-[#18211a] hover:bg-[#212e24] border border-white/15 text-stone-200 text-sm font-medium flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Settings className="h-4 w-4" /> Settings
@@ -521,14 +748,17 @@ export default function App() {
         </div>
       )}
 
-      {/* Smartphone Overlay (H) */}
+      {/* Smartphone Overlay (Y) */}
       {modal === 'phone' && (
         <SmartphoneModal
           gameState={gameState}
           weather={hud.weather}
           playerPos={simRef.current?.getPlayerPosition() || { x: 0, z: 0, yaw: 0 }}
           activeAnimals={simRef.current?.getActiveAnimalsSummary() || []}
+          remotePlayers={remotePlayers}
+          roomCode={mpRoom?.roomCode || null}
           onClose={closeModalToGame}
+          onReturnToMainMenu={returnToMainMenu}
           onSetActiveMission={(mid) =>
             updateGameState((p) => ({
               ...p,
@@ -538,13 +768,81 @@ export default function App() {
           onOpenFullInventory={() => setModal('inventory')}
           onChangeWeather={(cond: WeatherCondition) => {
             simRef.current?.setWeatherPreset(cond);
+            mpRef.current?.sendWeather(cond);
             showToast(`Weather shifted to ${cond}`, 'info');
+          }}
+          onSetTimeOfDay={(mins: number) => {
+            simRef.current?.setTimeOfDay(mins);
+            updateGameState((p) => ({ ...p, timeOfDayMinutes: mins }));
+            audioEngine.playUiClick();
           }}
           onUpdateSettings={(next: GraphicsSettings) => updateGameState((p) => ({ ...p, settings: next }))}
           onFastTravel={(outpostId: string) => {
             if (simRef.current?.fastTravelTo(outpostId)) {
               closeModalToGame();
             }
+          }}
+          onEquipHat={(hatId) => {
+            updateGameState((p) => {
+              const next = { ...p, equippedHat: hatId };
+              window.setTimeout(() => simRef.current?.forceSendPlayerState(), 0);
+              return next;
+            });
+            showToast(hatId ? `Equipped ${ITEM_MAP[hatId]?.name}` : 'Removed Hat', 'success');
+          }}
+          onEquipJacket={(jacketId) => {
+            updateGameState((p) => {
+              const next = { ...p, equippedJacket: jacketId };
+              window.setTimeout(() => simRef.current?.forceSendPlayerState(), 0);
+              return next;
+            });
+            showToast(jacketId ? `Equipped ${ITEM_MAP[jacketId]?.name}` : 'Default Jacket', 'success');
+          }}
+          onEquipTrousers={(trousersId) => {
+            updateGameState((p) => {
+              const next = { ...p, equippedTrousers: trousersId };
+              window.setTimeout(() => simRef.current?.forceSendPlayerState(), 0);
+              return next;
+            });
+            showToast(trousersId ? `Equipped ${ITEM_MAP[trousersId]?.name}` : 'Default Trousers', 'success');
+          }}
+          onEquipBoots={(bootsId) => {
+            updateGameState((p) => {
+              const next = { ...p, equippedBoots: bootsId };
+              window.setTimeout(() => simRef.current?.forceSendPlayerState(), 0);
+              return next;
+            });
+            showToast(bootsId ? `Equipped ${ITEM_MAP[bootsId]?.name}` : 'Default Boots', 'success');
+          }}
+          onEquipGloves={(glovesId) => {
+            updateGameState((p) => {
+              const next = { ...p, equippedGloves: glovesId };
+              window.setTimeout(() => simRef.current?.forceSendPlayerState(), 0);
+              return next;
+            });
+            showToast(glovesId ? `Equipped ${ITEM_MAP[glovesId]?.name}` : 'Bare Hands', 'success');
+          }}
+          onEquipBackpack={(backpackId) => {
+            updateGameState((p) => {
+              const next = { ...p, equippedBackpack: backpackId };
+              window.setTimeout(() => simRef.current?.forceSendPlayerState(), 0);
+              return next;
+            });
+            showToast(backpackId ? `Equipped ${ITEM_MAP[backpackId]?.name}` : 'Removed Backpack', 'success');
+          }}
+          onSetHeadShape={(headShape) => {
+            updateGameState((p) => {
+              const next = { ...p, avatarHeadShape: headShape };
+              window.setTimeout(() => simRef.current?.forceSendPlayerState(), 0);
+              return next;
+            });
+          }}
+          onSetSkinTone={(skinTone) => {
+            updateGameState((p) => {
+              const next = { ...p, avatarSkinTone: skinTone };
+              window.setTimeout(() => simRef.current?.forceSendPlayerState(), 0);
+              return next;
+            });
           }}
         />
       )}
@@ -570,12 +868,64 @@ export default function App() {
               ...p,
               equippedRifleAmmoId: caliber.includes('243') ? ammoId : p.equippedRifleAmmoId,
               equippedShotgunAmmoId: caliber === '12 Gauge' ? ammoId : p.equippedShotgunAmmoId,
+              equippedAmmoByCaliber: {
+                ...(p.equippedAmmoByCaliber || {}),
+                [caliber]: ammoId,
+              },
             }));
             showToast(`Selected ${ITEM_MAP[ammoId]?.name}`, 'success');
           }}
           onSetRifleFinish={(finish) => {
             updateGameState((p) => ({ ...p, equippedRifleFinish: finish }));
-            showToast(`Applied ${finish} stock to Tikka T3x`, 'success');
+            showToast(`Applied ${finish} stock to Rifle`, 'success');
+          }}
+          onEquipHat={(hatId) => {
+            updateGameState((p) => {
+              const next = { ...p, equippedHat: hatId };
+              window.setTimeout(() => simRef.current?.forceSendPlayerState(), 0);
+              return next;
+            });
+            showToast(hatId ? `Equipped ${ITEM_MAP[hatId]?.name || 'Hat'}` : 'Removed Hat', 'success');
+          }}
+          onEquipJacket={(jacketId) => {
+            updateGameState((p) => {
+              const next = { ...p, equippedJacket: jacketId };
+              window.setTimeout(() => simRef.current?.forceSendPlayerState(), 0);
+              return next;
+            });
+            showToast(jacketId ? `Equipped ${ITEM_MAP[jacketId]?.name || 'Jacket'}` : 'Default Jacket', 'success');
+          }}
+          onEquipTrousers={(trousersId) => {
+            updateGameState((p) => {
+              const next = { ...p, equippedTrousers: trousersId };
+              window.setTimeout(() => simRef.current?.forceSendPlayerState(), 0);
+              return next;
+            });
+            showToast(trousersId ? `Equipped ${ITEM_MAP[trousersId]?.name || 'Trousers'}` : 'Default Trousers', 'success');
+          }}
+          onEquipBoots={(bootsId) => {
+            updateGameState((p) => {
+              const next = { ...p, equippedBoots: bootsId };
+              window.setTimeout(() => simRef.current?.forceSendPlayerState(), 0);
+              return next;
+            });
+            showToast(bootsId ? `Equipped ${ITEM_MAP[bootsId]?.name || 'Boots'}` : 'Default Boots', 'success');
+          }}
+          onEquipGloves={(glovesId) => {
+            updateGameState((p) => {
+              const next = { ...p, equippedGloves: glovesId };
+              window.setTimeout(() => simRef.current?.forceSendPlayerState(), 0);
+              return next;
+            });
+            showToast(glovesId ? `Equipped ${ITEM_MAP[glovesId]?.name || 'Gloves'}` : 'Bare Hands', 'success');
+          }}
+          onEquipBackpack={(backpackId) => {
+            updateGameState((p) => {
+              const next = { ...p, equippedBackpack: backpackId };
+              window.setTimeout(() => simRef.current?.forceSendPlayerState(), 0);
+              return next;
+            });
+            showToast(backpackId ? `Equipped ${ITEM_MAP[backpackId]?.name || 'Backpack'}` : 'Removed Backpack', 'success');
           }}
         />
       )}
@@ -664,8 +1014,15 @@ export default function App() {
       {modal === 'settings' && (
         <SettingsModal
           settings={gameState.settings}
+          openedFromTitle={settingsReturnModal === 'title'}
           onUpdate={(next: GraphicsSettings) => updateGameState((p) => ({ ...p, settings: next }))}
-          onClose={closeModalToGame}
+          onClose={() => {
+            if (settingsReturnModal === 'title') {
+              setModal('title');
+            } else {
+              closeModalToGame();
+            }
+          }}
           onResetSave={() => {
             const fresh = resetSavedGame();
             setGameState(fresh);

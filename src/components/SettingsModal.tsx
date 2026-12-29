@@ -4,6 +4,7 @@ import { GraphicsSettings } from '../types/game';
 
 interface SettingsModalProps {
   settings: GraphicsSettings;
+  openedFromTitle?: boolean;
   onUpdate: (next: GraphicsSettings) => void;
   onClose: () => void;
   onResetSave: () => void;
@@ -11,6 +12,7 @@ interface SettingsModalProps {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
+  openedFromTitle = false,
   onUpdate,
   onClose,
   onResetSave,
@@ -74,11 +76,63 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             onClick={onClose}
             className="px-3 py-1.5 text-xs bg-[#1b241d] hover:bg-[#243027] text-stone-200 border border-white/10 flex items-center gap-1.5 cursor-pointer"
           >
-            <X className="h-4 w-4" /> Resume Hunt
+            <X className="h-4 w-4" /> {openedFromTitle ? 'Back to Menu' : 'Resume Hunt'}
           </button>
         </div>
 
         <div className="p-6 space-y-5 overflow-y-auto max-h-[75vh] text-xs">
+          {/* Input & Mobile Touch Controls */}
+          <div className="p-3.5 bg-[#161f18] border border-white/10 flex items-center justify-between gap-4">
+            <div>
+              <div className="text-stone-100 font-semibold">Mobile Touch Controls</div>
+              <div className="text-[11px] text-stone-400 mt-0.5">
+                On-screen virtual thumbstick, touch look pad, and tap buttons for phones &amp; tablets.
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {([false, true] as const).map((enabled) => (
+                <button
+                  key={String(enabled)}
+                  type="button"
+                  onClick={() => onUpdate({ ...settings, mobileControls: enabled })}
+                  className={`px-3 py-1.5 border cursor-pointer font-medium ${
+                    Boolean(settings.mobileControls) === enabled
+                      ? 'bg-amber-600 border-amber-400 text-white font-semibold'
+                      : 'bg-[#121814] border-white/10 text-stone-300'
+                  }`}
+                >
+                  {enabled ? 'On' : 'Off'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Gamepad / Controller Support Toggle */}
+          <div className="p-3.5 bg-[#161f18] border border-white/10 flex items-center justify-between gap-4">
+            <div>
+              <div className="text-stone-100 font-semibold">Gamepad / Controller Support</div>
+              <div className="text-[11px] text-stone-400 mt-0.5">
+                Enable USB/Bluetooth gamepad controllers (Xbox/PlayStation) for analog movement &amp; aiming.
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {([false, true] as const).map((enabled) => (
+                <button
+                  key={String(enabled)}
+                  type="button"
+                  onClick={() => onUpdate({ ...settings, gamepadSupport: enabled })}
+                  className={`px-3 py-1.5 border cursor-pointer font-medium ${
+                    Boolean(settings.gamepadSupport) === enabled
+                      ? 'bg-amber-600 border-amber-400 text-white font-semibold'
+                      : 'bg-[#121814] border-white/10 text-stone-300'
+                  }`}
+                >
+                  {enabled ? 'On' : 'Off'}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Quality Preset */}
           <div>
             <div className="text-stone-300 font-medium mb-2">Graphics Quality Preset</div>

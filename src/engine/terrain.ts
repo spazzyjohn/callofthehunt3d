@@ -1,16 +1,21 @@
 import { OUTPOST_LOCATIONS, WORLD_REGIONS } from '../data/missions';
 import { HabitatType, WorldRegion } from '../types/game';
 
-export const WORLD_SIZE = 1280;
+export const WORLD_SIZE = 2400;
 export const HALF_WORLD = WORLD_SIZE / 2;
-export const PLAYABLE_RADIUS = 560;
+export const PLAYABLE_RADIUS = 1040;
 export const WATER_LEVEL = -1.6;
 export const LODGE_GROUND_Y = 2.6;
-export const TRAINING_GROUND_Y = 3.2;
-export const TRAINING_SPAWN = { x: -4, z: 306 };
+export const TRAINING_GROUND_Y = 2.8;
+export const TRAINING_ISLAND_CENTER = { x: 590, z: 700 };
+export const TRAINING_SPAWN = { x: 586, z: 817 };
 
 export function isTrainingRangeArea(x: number, z: number): boolean {
-  return x >= -44 && x <= 56 && z >= 292 && z <= 544;
+  return x >= 510 && x <= 675 && z >= 525 && z <= 865;
+}
+
+export function isTrainingBayArea(x: number, z: number): boolean {
+  return Math.hypot((x - 590) * 0.9, (z - 700) * 0.72) < 285;
 }
 
 function hash2D(x: number, z: number): number {
@@ -57,6 +62,59 @@ export function distanceToRiver(x: number, z: number): number {
   return Math.abs(z - riverZ);
 }
 
+// Shared Arched Timber Truss Bridge over Mossbrook River (exact perpendicular crossing & high boat clearance)
+export const BRIDGE_CENTER_X = -25;
+export const BRIDGE_CENTER_Z =
+  128 + Math.sin(BRIDGE_CENTER_X * 0.014) * 38 + Math.cos(BRIDGE_CENTER_X * 0.007) * 22;
+const BRIDGE_RIVER_SLOPE =
+  Math.cos(BRIDGE_CENTER_X * 0.014) * 38 * 0.014 - Math.sin(BRIDGE_CENTER_X * 0.007) * 22 * 0.007;
+export const BRIDGE_YAW = -Math.atan2(BRIDGE_RIVER_SLOPE, 1);
+export const BRIDGE_HALF_LEN = 25;
+export const BRIDGE_HALF_WIDTH = 2.9;
+export const BRIDGE_CLEAR_PEAK_Y = WATER_LEVEL + 4.55;
+
+export function getBridgeWorldPoint(lx: number, lz: number): [number, number] {
+  const c = Math.cos(BRIDGE_YAW);
+  const s = Math.sin(BRIDGE_YAW);
+  return [BRIDGE_CENTER_X + lx * c + lz * s, BRIDGE_CENTER_Z - lx * s + lz * c];
+}
+
+export function getBridgeLocalCoords(x: number, z: number): { lx: number; lz: number } {
+  const dx = x - BRIDGE_CENTER_X;
+  const dz = z - BRIDGE_CENTER_Z;
+  const c = Math.cos(BRIDGE_YAW);
+  const s = Math.sin(BRIDGE_YAW);
+  return {
+    lx: dx * c - dz * s,
+    lz: dx * s + dz * c,
+  };
+}
+
+let cachedBridgeEndNegY: number | null = null;
+let cachedBridgeEndPosY: number | null = null;
+
+export function getBridgeArchY(lz: number): number {
+  if (cachedBridgeEndNegY === null || cachedBridgeEndPosY === null) {
+    const [nx, nz] = getBridgeWorldPoint(0, -BRIDGE_HALF_LEN);
+    const [px, pz] = getBridgeWorldPoint(0, BRIDGE_HALF_LEN);
+    cachedBridgeEndNegY = groundHeightAt(nx, nz);
+    cachedBridgeEndPosY = groundHeightAt(px, pz);
+  }
+  const u = Math.max(-1, Math.min(1, lz / BRIDGE_HALF_LEN));
+  const baseLine = cachedBridgeEndNegY * (0.5 - u * 0.5) + cachedBridgeEndPosY * (0.5 + u * 0.5);
+  const archBlend = Math.pow(Math.cos(u * Math.PI * 0.5), 1.25);
+  const targetPeak = Math.max(baseLine + 1.15, BRIDGE_CLEAR_PEAK_Y);
+  return baseLine + (targetPeak - baseLine) * archBlend;
+}
+
+export function getBridgeDeckYAt(x: number, z: number): number | null {
+  const { lx, lz } = getBridgeLocalCoords(x, z);
+  if (Math.abs(lx) <= BRIDGE_HALF_WIDTH && Math.abs(lz) <= BRIDGE_HALF_LEN + 0.6) {
+    return getBridgeArchY(lz);
+  }
+  return null;
+}
+
 // Distance to dirt woodland trail loop
 export function distanceToTrail(x: number, z: number): number {
   const dLakeTrail =
@@ -77,6 +135,14 @@ function outpostBaseHeight(outpostId: string): number {
       return 1.5;
     case 'outpost_ridge':
       return 20.5;
+    case 'outpost_prairie':
+      return 4.2;
+    case 'outpost_canyon':
+      return 14.5;
+    case 'outpost_basin':
+      return 7.5;
+    case 'outpost_training':
+      return TRAINING_GROUND_Y;
     default:
       return LODGE_GROUND_Y;
   }
@@ -112,11 +178,19 @@ export function groundHeightAt(x: number, z: number): number {
     h += w * 6.5;
   }
 
-  // Heron Lake basin (Northeast: center 175, -145)
+  // Heron Lake basin (Northeast: center 175, -145) with sheltered Duck Island Bay at (168, -142)
   const dLake = Math.hypot((x - 175) * 0.86, (z + 145) * 1.06);
   if (dLake < 98) {
     const lakeFactor = 1 - smoothstep(38, 98, dLake);
     h = h * (1 - lakeFactor) + (WATER_LEVEL - 3.8) * lakeFactor;
+
+    // Duck Island Bay crest (navigable boat water all around it, gently wadeable shore)
+    const dDuckIsl = Math.hypot(x - 168, z + 142) + fbm(x * 0.06, z * 0.06, 2) * 2.2;
+    if (dDuckIsl < 22) {
+      const islF = 1 - smoothstep(7.5, 22, dDuckIsl);
+      const duckCrest = WATER_LEVEL + 1.18 + fbm(x * 0.09, z * 0.09, 2) * 0.16;
+      h = h * (1 - islF) + duckCrest * islF;
+    }
   }
 
   // Woodland Duckpond (near Lodge NW trail: center -58, -58)
@@ -142,8 +216,47 @@ export function groundHeightAt(x: number, z: number): number {
     h = h * (1 - marshFactor) + targetMarsh * marshFactor;
   }
 
-  // Mossbrook River channel (cutting across south meadow)
-  if (x > -420 && x < 380) {
+  // Sunlit Prairie gently rolling golden grasslands plateau (East: center 580, 40)
+  const dPrairie = Math.hypot((x - 580) * 0.85, (z - 40) * 0.92);
+  if (dPrairie < 280) {
+    const pw = 1 - smoothstep(65, 280, dPrairie);
+    const rolling = 4.2 + fbm(x * 0.005, z * 0.005, 3) * 3.8;
+    h = h * (1 - pw * 0.82) + rolling * (pw * 0.82);
+  }
+
+  // Sunlit Prairie Tarn / Oasis Pond (610, -140)
+  const dTarn = Math.hypot((x - 610) * 0.9, (z + 140) * 1.1);
+  if (dTarn < 48) {
+    const tarnF = 1 - smoothstep(14, 48, dTarn);
+    h = h * (1 - tarnF) + (WATER_LEVEL - 2.4) * tarnF;
+  }
+
+  // Crimson Canyon terraced red-rock bluffs (Southwest: center -540, 520)
+  const dCanyon = Math.hypot(x + 540, z - 520);
+  if (dCanyon < 280) {
+    const cw = 1 - smoothstep(40, 280, dCanyon);
+    const nC = fbm(x * 0.009 + 7.2, z * 0.009 - 4.1, 3);
+    const mesa = Math.round((Math.sqrt(nC * nC + 0.06) * 28) / 4.2) * 4.2;
+    h += cw * (12 + mesa);
+  }
+
+  // Grizzly Basin sheltered deep conifer valley (Northwest far: center -640, -480)
+  const dBasin = Math.hypot(x + 640, z + 480);
+  if (dBasin < 260) {
+    const bw = 1 - smoothstep(45, 260, dBasin);
+    const rim = smoothstep(110, 235, dBasin) * 16;
+    h = h * (1 - bw * 0.6) + (7.5 + rim + fbm(x * 0.012, z * 0.012, 2) * 3.2) * (bw * 0.6);
+  }
+
+  // Clover Hollow sunlit rolling northeast woods (520, -560)
+  const dClover = Math.hypot(x - 520, z + 560);
+  if (dClover < 260) {
+    const clw = 1 - smoothstep(45, 260, dClover);
+    h += clw * (4.5 + fbm(x * 0.008, z * 0.008, 2) * 4.2);
+  }
+
+  // Mossbrook River channel (cutting across south meadow & prairie)
+  if (x > -880 && x < 780) {
     const rDist = distanceToRiver(x, z);
     if (rDist < 19) {
       const riverFactor = 1 - smoothstep(5.0, 19, rDist);
@@ -158,9 +271,9 @@ export function groundHeightAt(x: number, z: number): number {
     h = h * (1 - lodgeFactor) + LODGE_GROUND_Y * lodgeFactor;
   }
 
-  // Flat clearing pads for the 4 regional Quick-Travel Outposts
+  // Flat clearing pads for the regional Quick-Travel Outposts
   for (const op of OUTPOST_LOCATIONS) {
-    if (op.id === 'outpost_lodge') continue;
+    if (op.id === 'outpost_lodge' || op.id === 'outpost_training') continue;
     const dOp = Math.hypot(x - op.x, z - op.z);
     if (dOp < 20) {
       const f = 1 - smoothstep(8.5, 20, dOp);
@@ -168,30 +281,98 @@ export function groundHeightAt(x: number, z: number): number {
     }
   }
 
-  // Training Grounds Shooting Range & Clay Pigeon Terrace (x: -36..48, z: 298..536)
-  if (x > -52 && x < 64 && z > 286 && z < 548) {
-    const dx = x < -32 ? -32 - x : x > 48 ? x - 48 : 0;
-    const dz = z < 298 ? 298 - z : z > 532 ? z - 532 : 0;
-    const edgeDist = Math.hypot(dx, dz);
-    if (edgeDist < 16) {
-      const f = 1 - smoothstep(0, 16, edgeDist);
-      h = h * (1 - f) + TRAINING_GROUND_Y * f;
-    }
-    // Natural earthen backstop berm behind the 220m target line (z: 534..544)
-    if (x > -34 && x < 24 && z >= 532 && z <= 545) {
-      const berm = Math.sin(Math.min(1, Math.max(0, (z - 532) / 13)) * Math.PI);
-      h += berm * 4.4;
+  // Offshore Pinecrest Bay & Training Range Island (x ~ 590, z ~ 700, completely surrounded by open water)
+  const bayDist = Math.hypot((x - 590) * 0.88, (z - 700) * 0.72);
+  const inIslandCore = x >= 522 && x <= 658 && z >= 542 && z <= 848;
+  const dxIsl = x < 538 ? 538 - x : x > 642 ? x - 642 : 0;
+  const dzIsl = z < 556 ? 556 - z : z > 834 ? z - 834 : 0;
+  const islEdgeDist = Math.hypot(dxIsl, dzIsl) + fbm(x * 0.035, z * 0.035, 2) * 4.5;
+
+  if (bayDist < 310) {
+    const bayW = 1 - smoothstep(170, 310, bayDist);
+    // Deep channel separating island cleanly from mainland
+    const seaBed = WATER_LEVEL - 4.4 + fbm(x * 0.02, z * 0.02, 2) * 0.6;
+    h = h * (1 - bayW) + seaBed * bayW;
+  }
+
+  if (islEdgeDist < 34 || inIslandCore) {
+    const islRise = 1 - smoothstep(4, 34, Math.max(0, islEdgeDist));
+    h = h * (1 - islRise) + TRAINING_GROUND_Y * islRise;
+    // Earthen backstop berm behind the 250m North target line (z: 546..558)
+    if (x > 538 && x < 626 && z >= 546 && z <= 560) {
+      const berm = Math.sin(Math.min(1, Math.max(0, (z - 546) / 14)) * Math.PI);
+      h += berm * 4.8;
     }
   }
 
-  // Natural outer mountain perimeter ring (> 515m)
+  // Natural outer mountain perimeter ring (> 965m), opening into coastal bay behind Training Island
   const dOrigin = Math.hypot(x, z);
-  if (dOrigin > 510) {
-    const rimFactor = smoothstep(510, 625, dOrigin);
-    h += rimFactor * (48 + Math.abs(fbm(x * 0.018, z * 0.018, 2)) * 24);
+  if (dOrigin > 965 && bayDist >= 260) {
+    const bayEase = smoothstep(260, 340, bayDist);
+    const rimFactor = smoothstep(965, 1170, dOrigin) * bayEase;
+    h += rimFactor * (58 + Math.abs(fbm(x * 0.015, z * 0.015, 2)) * 28);
+  }
+
+  // Prevent random dry mountain/valley pockets from dipping below WATER_LEVEL
+  // and creating invisible water barriers where no water surface exists.
+  if (!isDesignatedWaterBasin(x, z) && h < WATER_LEVEL + 0.45) {
+    h = WATER_LEVEL + 0.45;
   }
 
   return h;
+}
+
+/**
+ * True only inside intentionally carved lakes, ponds, marshes, river channel, or Pinecrest Bay.
+ * Ensures terrain pockets in mountains never masquerade as invisible water.
+ */
+export function isDesignatedWaterBasin(x: number, z: number): boolean {
+  // Heron Lake
+  if (Math.abs(x - 175) < 115 && Math.abs(z + 145) < 94) {
+    const dx = (x - 175) * 0.86;
+    const dz = (z + 145) * 1.06;
+    if (dx * dx + dz * dz < 9604) return true;
+  }
+
+  // Woodland Duckpond
+  if (Math.abs(x + 58) < 28 && Math.abs(z + 58) < 32) {
+    const dx = (x + 58) * 1.05;
+    const dz = (z + 58) * 0.92;
+    if (dx * dx + dz * dz < 784) return true;
+  }
+
+  // Meadow Duckpond
+  if (Math.abs(x - 58) < 29 && Math.abs(z - 52) < 25) {
+    const dx = (x - 58) * 0.95;
+    const dz = (z - 52) * 1.1;
+    if (dx * dx + dz * dz < 676) return true;
+  }
+
+  // Ashwood Marsh
+  if (Math.abs(x - 25) < 95 && Math.abs(z + 315) < 95) {
+    const dx = x - 25;
+    const dz = z + 315;
+    if (dx * dx + dz * dz < 9025) return true;
+  }
+
+  // Sunlit Prairie Tarn
+  if (Math.abs(x - 610) < 55 && Math.abs(z + 140) < 45) {
+    const dx = (x - 610) * 0.9;
+    const dz = (z + 140) * 1.1;
+    if (dx * dx + dz * dz < 2304) return true;
+  }
+
+  // Mossbrook River channel (bounded Z range avoids trig calls everywhere else on the map)
+  if (x > -880 && x < 780 && z > 49 && z < 208 && distanceToRiver(x, z) < 19) return true;
+
+  // Offshore Pinecrest Bay & Training Range waters
+  if (x > 235 && x < 945 && z > 265 && z < 1135) {
+    const dx = (x - 590) * 0.88;
+    const dz = (z - 700) * 0.72;
+    if (dx * dx + dz * dz < 96100) return true;
+  }
+
+  return false;
 }
 
 export function groundNormalAt(x: number, z: number): [number, number, number] {
@@ -208,7 +389,7 @@ export function groundNormalAt(x: number, z: number): [number, number, number] {
 }
 
 export function isWaterAt(x: number, z: number): boolean {
-  return groundHeightAt(x, z) < WATER_LEVEL - 0.15;
+  return isDesignatedWaterBasin(x, z) && groundHeightAt(x, z) < WATER_LEVEL - 0.15;
 }
 
 export function getSurfaceTypeAt(x: number, z: number): 'water' | 'mud' | 'rock' | 'grass' | 'wood' {
@@ -222,16 +403,24 @@ export function getSurfaceTypeAt(x: number, z: number): 'water' | 'mud' | 'rock'
 }
 
 export function getHabitatAt(x: number, z: number): HabitatType {
-  if (Math.hypot(x - 175, z + 145) < 115) return 'lake';
-  if (Math.hypot(x - 25, z + 315) < 108) return 'marsh';
+  if (Math.hypot(x - 175, z + 145) < 130 || Math.hypot(x - 610, z + 140) < 55) return 'lake';
+  if (Math.hypot(x - 25, z + 315) < 130) return 'marsh';
   if (
-    Math.hypot(x - 215, z - 215) < 150 ||
-    Math.hypot(x + 275, z + 275) < 120 ||
+    Math.hypot(x - 215, z - 215) < 170 ||
+    Math.hypot(x + 275, z + 275) < 140 ||
+    Math.hypot(x + 540, z - 520) < 250 ||
     groundHeightAt(x, z) > 17
   ) {
     return 'mountain';
   }
-  if (Math.hypot(x + 195, z + 125) < 155 || (x < -40 && z < 55)) return 'forest';
+  if (
+    Math.hypot(x + 195, z + 125) < 175 ||
+    Math.hypot(x + 640, z + 480) < 240 ||
+    Math.hypot(x - 520, z + 560) < 240 ||
+    (x < -40 && z < 55)
+  ) {
+    return 'forest';
+  }
   return 'meadow';
 }
 

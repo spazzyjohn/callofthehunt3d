@@ -10,6 +10,7 @@ import {
   FurVariation,
   GameItem,
   HarvestData,
+  MultiplayerPlayerState,
   SavedGameState,
   ShotHitRecord,
   SpeciesId,
@@ -24,22 +25,38 @@ import {
   ArticulatedRagdoll,
   buildArticulatedAnimal,
   createArticulatedRagdoll,
+  setAnimalPbrTextures,
 } from './animals';
 import { audioEngine } from './audio';
-import { buildHuntingLodge, LodgeHandles } from './lodge';
 import {
+  buildFullBodyAvatar,
+  disposeFullBodyAvatar,
+  FullBodyAvatarRig,
+  getAppearanceKey,
+  replaceAvatarTool,
+  updateFullBodyAvatarAnimation,
+} from './avatar';
+import { detectDeviceProfile, detectSoftwareGl, DeviceProfile } from './deviceProfile';
+import { buildHuntingLodge, LodgeHandles } from './lodge';
+import { RemoteShotEvent } from './multiplayer';
+import {
+  getBridgeDeckYAt,
   getHabitatAt,
   getRegionAt,
   getSurfaceTypeAt,
   groundHeightAt,
+  isTrainingBayArea,
+  isTrainingRangeArea,
   isWaterAt,
   LODGE_GROUND_Y,
   PLAYABLE_RADIUS,
   WATER_LEVEL,
 } from './terrain';
 import { buildTexturePack, ProceduralTexturePack } from './textures';
-import { ActiveEquipmentVisual, createFirstPersonWeaponRig, WeaponRigHandles } from './weapons';
-import { buildWildernessWorld, WorldHandles } from './world';
+import { buildTrainingRange, TrainingRangeHandles, TrainingStats } from './training';
+import { AtvRig, AtvVariant, BoatRig, BoatVariant, buildAtvMesh, buildBoatMesh } from './vehicles';
+import { ActiveEquipmentVisual, createFirstPersonWeaponRig, ReloadAnimKind, WeaponRigHandles } from './weapons';
+import { buildWildernessWorld, TreeObstacle, WorldHandles } from './world';
 
 export interface AnimalInstance {
   id: string;
@@ -89,6 +106,9 @@ interface SkyFlockGroup {
   headingRad: number;
   altitude: number;
   speed: number;
+  calmSpeed: number;
+  panicSpeed: number;
+  spookTimer: number;
 }
 
 export interface HudSnapshot {
@@ -99,7 +119,7 @@ export interface HudSnapshot {
   isScopeReady: boolean;
   isReloading: boolean;
   aimZoom: number;
-  activeToolType: 'rifle' | 'shotgun' | 'binoculars' | 'caller' | 'camera' | 'consumable' | 'none';
+  activeToolType: 'rifle' | 'shotgun' | 'bow' | 'binoculars' | 'caller' | 'camera' | 'consumable' | 'none';
   activeItemName: string;
   ammoInMag: number;
   magSize: number;
@@ -110,6 +130,8 @@ export interface HudSnapshot {
   headingDeg: number;
   regionName: string;
   insideLodge: boolean;
+  inTrainingRange: boolean;
+  trainingStats: TrainingStats | null;
   trackingActive: boolean;
   scentMaskedTimer: number;
   staminaBoostTimer: number;
@@ -123,6 +145,8 @@ export interface HudSnapshot {
     weightEst: string;
   } | null;
   pointerLocked: boolean;
+  activeVehicle: { kind: 'atv' | 'boat'; label: string; speedKmh: number } | null;
+  hasAtv: boolean;
 }
 
 export interface SimulationCallbacks {
@@ -145,6 +169,37 @@ export interface SimulationCallbacks {
   onToggleInventory: () => void;
   onTogglePause: () => void;
   onHotbarKey: (idx: number) => void;
+  onEmitPlayerState?: (state: {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    pitch: number;
+    crouching: boolean;
+    aiming: boolean;
+    grounded?: boolean;
+    reloading?: boolean;
+    moveSpeed?: number;
+    equippedTool: string;
+    hatId?: string;
+    jacketId?: string;
+    trousersId?: string;
+    bootsId?: string;
+    glovesId?: string;
+    backpackId?: string;
+    headShape?: 'round' | 'oval' | 'square';
+    skinTone?: string;
+  }) => void;
+  onEmitPlayerShot?: (shot: {
+    x: number;
+    y: number;
+    z: number;
+    dx: number;
+    dy: number;
+    dz: number;
+    weaponMode: string;
+  }) => void;
+  onEmitAnimalHarvested?: (animalId: string) => void;
 }
 
 function pickWeightedFur(spec: SpeciesSpec): FurVariation {
@@ -164,12 +219,20 @@ export class WildernessSimulation {
   private textures: ProceduralTexturePack;
   private world: WorldHandles;
   private lodge: LodgeHandles;
+  private trainingRange: TrainingRangeHandles;
   private weaponRig: WeaponRigHandles;
   private isSoftwareGl: boolean;
+  private deviceProfile: DeviceProfile;
   private callbacks: SimulationCallbacks;
+
+  private treeGrid = new Map<number, TreeObstacle[]>();
+  private readonly treeCellSize = 16;
+  private inTrainingRange = false;
+  private savedMagCountsSnapshot: Record<string, number> | null = null;
 
   private animals: AnimalInstance[] = [];
   private skyFlocks: SkyFlockGroup[] = [];
+  private skyFlockMap = new Map<string, SkyFlockGroup>();
   private tracks: TrackEvidence[] = [];
   private trackMeshes: Map<string, THREE.Mesh> = new Map();
   private trackGroup = new THREE.Group();
@@ -221,6 +284,9 @@ export class WildernessSimulation {
 
   // Input
   private keys = new Set<string>();
+  private touchMoveX = 0;
+  private touchMoveY = 0;
+  private touchSprint = false;
   private pointerLocked = false;
   private frameId = 0;
   private disposed = false;
@@ -238,6 +304,12 @@ export class WildernessSimulation {
   private _hudTimer = 0;
   private _frameTick = 0;
   private _shadowFrameCount = 0;
+  private _lastShadowX = 99999;
+  private _lastShadowZ = 99999;
+  private _avgFrameMs = 16;
+  private _dynResScale = 1.0;
+  private _lastAppliedDpr = 0;
+  private _dprCooldown = 0;
   private _menuRenderAccum = 0;
   private waterDepthWarn = false;
   private ambientCallTimer = 7;
@@ -249,10 +321,42 @@ export class WildernessSimulation {
     fresh: new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide, transparent: true, opacity: 0.85 }),
   };
   private trackingRingPool: THREE.Mesh[] = [];
+  private sharedUnitPlaneGeo = new THREE.PlaneGeometry(1, 1);
+  private sharedAnimalShadowMat: THREE.MeshBasicMaterial | null = null;
+  private sharedTrackMats: {
+    hoof: THREE.MeshBasicMaterial;
+    paw: THREE.MeshBasicMaterial;
+    bloodVital: THREE.MeshBasicMaterial;
+    bloodMed: THREE.MeshBasicMaterial;
+    bloodLight: THREE.MeshBasicMaterial;
+  } | null = null;
   private currentInteractAction: (() => void) | null = null;
   private currentInteractPrompt: string | null = null;
   private currentInspectedTrack: TrackEvidence | null = null;
   private currentSpottedInfo: HudSnapshot['spottedAnimalInfo'] = null;
+  private currentVisualMode: ActiveEquipmentVisual = 'none';
+  private remoteAvatars = new Map<
+    string,
+    {
+      rig: FullBodyAvatarRig;
+      appearanceKey: string;
+      targetPos: THREE.Vector3;
+      targetYaw: number;
+      targetPitch: number;
+      crouching: boolean;
+      aiming: boolean;
+      grounded: boolean;
+      reloading: boolean;
+      moveSpeed: number;
+      equippedTool: string;
+    }
+  >();
+  private remoteTracers: { mesh: THREE.Mesh; age: number; maxAge: number }[] = [];
+
+  // Drivable ATV & Boats runtime state
+  private atvEntry: { rig: AtvRig; variant: AtvVariant; pos: THREE.Vector3; yaw: number; speed: number; steerAngle: number } | null = null;
+  private boatEntries: { rig: BoatRig; variant: BoatVariant; label: string; pos: THREE.Vector3; yaw: number; speed: number; phase: number }[] = [];
+  private activeVehicle: { kind: 'atv' | 'boat'; index: number } | null = null;
 
   constructor(
     container: HTMLElement,
@@ -263,28 +367,21 @@ export class WildernessSimulation {
     this.savedState = initialState;
     this.callbacks = callbacks;
 
-    this.isSoftwareGl = (() => {
-      try {
-        const gl = document.createElement('canvas').getContext('webgl2');
-        if (!gl) return true;
-        const ext = gl.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-        const gpu = String(gl.getParameter(param));
-        gl.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      } catch {
-        return false;
-      }
-    })();
+    this.isSoftwareGl = detectSoftwareGl();
+    this.deviceProfile = detectDeviceProfile(this.isSoftwareGl);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && !this.deviceProfile.isLowEnd && (window.devicePixelRatio || 1) < 2,
       powerPreference: 'high-performance',
+      stencil: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.88;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    this.renderer.toneMappingExposure = 1.04;
+    this._lastAppliedDpr = this.isSoftwareGl
+      ? 1
+      : Math.min(window.devicePixelRatio || 1, this.deviceProfile.maxDpr);
+    this.renderer.setPixelRatio(this._lastAppliedDpr);
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && initialState.settings.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -296,16 +393,80 @@ export class WildernessSimulation {
       initialState.settings.fov,
       (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
       0.08,
-      Math.max(initialState.settings.drawDistance + 42, 185)
+      Math.max(initialState.settings.drawDistance + 65, 225)
     );
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    this.textures = buildTexturePack(maxAniso);
-    this.world = buildWildernessWorld(this.renderer, this.textures, this.isSoftwareGl);
+    this.textures = buildTexturePack(maxAniso, this.deviceProfile.textureScale);
+    setAnimalPbrTextures(this.textures);
+    this.sharedAnimalShadowMat = new THREE.MeshBasicMaterial({
+      map: this.textures.radialShadow,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.42,
+    });
+    this.sharedTrackMats = {
+      hoof: new THREE.MeshBasicMaterial({
+        map: this.textures.footprintHoof,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      }),
+      paw: new THREE.MeshBasicMaterial({
+        map: this.textures.footprintPaw,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      }),
+      bloodVital: new THREE.MeshBasicMaterial({
+        map: this.textures.bloodSplatter,
+        color: 0xdc2626,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      }),
+      bloodMed: new THREE.MeshBasicMaterial({
+        map: this.textures.bloodSplatter,
+        color: 0xb91c1c,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      }),
+      bloodLight: new THREE.MeshBasicMaterial({
+        map: this.textures.bloodSplatter,
+        color: 0x991b1b,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      }),
+    };
+
+    this.world = buildWildernessWorld(this.renderer, this.textures, this.isSoftwareGl, this.deviceProfile);
     this.world.applyGraphicsSettings(initialState.settings, this.renderer, this.isSoftwareGl, this.camera);
     this.lodge = buildHuntingLodge(this.textures, this.isSoftwareGl);
     this.world.scene.add(this.lodge.group);
     this.lodge.syncMounts(initialState.taxidermyMounts, initialState.level);
+
+    this.trainingRange = buildTrainingRange(this.textures);
+    this.world.scene.add(this.trainingRange.group);
+
+    // Index all static tree obstacles into a 2D spatial hash grid for O(1) collision queries
+    for (const tree of this.world.treeObstacles) {
+      const cx = Math.floor(tree.x / this.treeCellSize);
+      const cz = Math.floor(tree.z / this.treeCellSize);
+      const key = ((cx + 512) << 12) | (cz + 512);
+      let bucket = this.treeGrid.get(key);
+      if (!bucket) {
+        bucket = [];
+        this.treeGrid.set(key, bucket);
+      }
+      bucket.push(tree);
+    }
 
     this.world.scene.add(this.trackGroup);
     this.world.scene.add(this.trackingBeamGroup);
@@ -320,8 +481,18 @@ export class WildernessSimulation {
     this.magCounts['rifle_tikka_synthetic'] = 5;
     this.magCounts['shotgun_vintage_double'] = 2;
     this.magCounts['shotgun_coach_deluxe'] = 2;
+    this.magCounts['shotgun_semi_12g'] = 5;
+    this.magCounts['rifle_lever_4570'] = 6;
+    this.magCounts['rifle_sako_338'] = 5;
+    this.magCounts['rifle_safari_375'] = 4;
+    this.magCounts['rifle_varmint_223'] = 6;
+    this.magCounts['shotgun_pump_12g'] = 5;
+    this.magCounts['bow_apex_compound'] = 1;
 
-    // Spawn all 20 wildlife species in their habitats
+    // Spawn boats at Heron Lake pier, Duck Island Bay & Training Island dock (+ ATV if owned)
+    this.initVehicles();
+
+    // Spawn all wildlife species across the expanded 2.08km reserve habitats
     this.populateWildlifeEcosystem();
     this.seedInitialTracks();
     this.syncEquippedVisual();
@@ -339,6 +510,7 @@ export class WildernessSimulation {
     const prevMountsLen = this.savedState.taxidermyMounts.length;
     this.savedState = state;
     this.syncEquippedVisual();
+    this.syncOwnedVehicles();
     this.world.applyGraphicsSettings(state.settings, this.renderer, this.isSoftwareGl, this.camera);
     audioEngine.setVolumes(state.settings.masterVolume, state.settings.ambientVolume);
     if (
@@ -371,16 +543,119 @@ export class WildernessSimulation {
     this.uiBlocked = blocked;
     if (blocked) {
       this.keys.clear();
+      this.touchMoveX = 0;
+      this.touchMoveY = 0;
+      this.touchSprint = false;
       this.isAiming = false;
       this.weaponRig.setAiming(false);
+      audioEngine.stopVehicleAudio();
       this.exitPointerLock();
     }
   }
 
   public requestPointerLock() {
+    if (this.savedState.settings.mobileControls) return;
     if (!this.uiBlocked && !this.phoneOpen && document.pointerLockElement !== this.renderer.domElement) {
       this.renderer.domElement.requestPointerLock?.();
     }
+  }
+
+  public setTouchMove(strafe: number, forward: number, sprint: boolean) {
+    this.touchMoveX = THREE.MathUtils.clamp(strafe, -1, 1);
+    this.touchMoveY = THREE.MathUtils.clamp(forward, -1, 1);
+    this.touchSprint = sprint;
+  }
+
+  public addTouchLook(dxPx: number, dyPx: number) {
+    if (this.uiBlocked) return;
+    const zoomFactor = this.isAiming
+      ? Math.max(0.16, 1 / (this.aimZoom * 0.45)) * (this.savedState.settings.adsSensitivity ?? 0.65)
+      : 1.0;
+    const sens = 0.0034 * this.savedState.settings.mouseSensitivity * zoomFactor;
+    this.yaw -= dxPx * sens;
+    this.pitch = THREE.MathUtils.clamp(this.pitch - dyPx * sens, -1.42, 1.42);
+  }
+
+  public setTouchAim(aiming: boolean) {
+    if (this.uiBlocked) return;
+    audioEngine.init();
+    if (aiming && this.isItemBlockedOnBoat(this.getActiveItem())) {
+      this.isAiming = false;
+      this.weaponRig.setAiming(false);
+      return;
+    }
+    this.isAiming = aiming;
+    this.weaponRig.setAiming(aiming);
+  }
+
+  public triggerTouchPrimary() {
+    if (this.uiBlocked) return;
+    audioEngine.init();
+    this.usePrimaryAction();
+  }
+
+  public triggerTouchReload() {
+    if (this.uiBlocked) return;
+    audioEngine.init();
+    this.triggerManualReload();
+  }
+
+  public toggleTouchCrouch() {
+    if (this.uiBlocked) return;
+    this.isCrouching = !this.isCrouching;
+  }
+
+  public triggerTouchJump() {
+    if (this.uiBlocked) return;
+    if (this.isGrounded) {
+      this.playerVel.y = 6.2;
+      this.isGrounded = false;
+    }
+  }
+
+  public toggleTouchTrack() {
+    if (this.uiBlocked) return;
+    this.trackingActive = !this.trackingActive;
+    audioEngine.playUiClick();
+    this.callbacks.onNotify(
+      this.trackingActive ? 'Tracking View Enabled — Look at ground signs to inspect' : 'Tracking View Disabled',
+      'info'
+    );
+  }
+
+  public triggerTouchInteract() {
+    if (this.uiBlocked) return;
+    if (this.currentInteractAction) {
+      audioEngine.playUiClick();
+      this.currentInteractAction();
+    }
+  }
+
+  public launchTrainingClay(doublePair = false) {
+    if (this.uiBlocked || !this.inTrainingRange) return;
+    audioEngine.init();
+    this.trainingRange.launchClay(doublePair);
+    this.callbacks.onNotify(
+      doublePair ? 'Double Skeet Pair Launched!' : 'Clay Pigeon Launched!',
+      'info'
+    );
+  }
+
+  public adjustTouchZoom(delta: number) {
+    if (this.uiBlocked || this.phoneOpen) return;
+    const item = this.getActiveItem();
+    let minZ = 4;
+    let maxZ = 8;
+    if (item?.category === 'weapon' && item.caliber !== '12 Gauge' && item.fireMode !== 'bow') {
+      const scope = ITEM_MAP[this.savedState.equippedRifleScopeId];
+      if (scope?.magnificationRange) [minZ, maxZ] = scope.magnificationRange;
+    } else if (item?.id === 'equip_binoculars' || item?.id === 'equip_camera') {
+      minZ = 4;
+      maxZ = 12;
+    } else {
+      return;
+    }
+    this.aimZoom = THREE.MathUtils.clamp(this.aimZoom + delta, minZ, maxZ);
   }
 
   public exitPointerLock() {
@@ -393,7 +668,402 @@ export class WildernessSimulation {
     this.applyWeatherCondition(condition);
   }
 
-  public removeAnimalAfterHarvest(animalId: string) {
+  public setTimeOfDay(minutes: number) {
+    this.savedState.timeOfDayMinutes = ((minutes % 1440) + 1440) % 1440;
+    this.callbacks.onTimeTick(this.savedState.timeOfDayMinutes, 0);
+  }
+
+  private ownsItem(itemId: string): boolean {
+    return this.savedState.inventory.some((i) => i.itemId === itemId && i.quantity > 0);
+  }
+
+  private getPreferredAtvVariant(): AtvVariant | null {
+    if (this.ownsItem('vehicle_atv_pro')) return 'pro';
+    if (this.ownsItem('vehicle_atv_ranger')) return 'ranger';
+    return null;
+  }
+
+  private getPreferredBoatVariant(): BoatVariant {
+    if (this.ownsItem('vehicle_boat_duck')) return 'duck';
+    if (this.ownsItem('vehicle_boat_skiff')) return 'skiff';
+    return 'row';
+  }
+
+  private initVehicles() {
+    const lakeBoatVar = this.getPreferredBoatVariant();
+    const spots: { x: number; z: number; yaw: number; variant: BoatVariant; label: string }[] = [
+      {
+        x: 112,
+        z: -98,
+        yaw: 0.9,
+        variant: lakeBoatVar,
+        label: lakeBoatVar === 'duck' ? 'Marsh Duck Boat' : lakeBoatVar === 'skiff' ? 'Aluminum Skiff' : 'Wooden Rowboat',
+      },
+      {
+        x: 151,
+        z: -138,
+        yaw: -0.9,
+        variant: lakeBoatVar === 'row' ? 'duck' : lakeBoatVar,
+        label: 'Duck Bay Boat',
+      },
+      {
+        x: 572,
+        z: 853,
+        yaw: 0.25,
+        variant: 'skiff',
+        label: 'Training Bay Skiff',
+      },
+    ];
+    for (let i = 0; i < spots.length; i++) {
+      const sp = spots[i];
+      const rig = buildBoatMesh(sp.variant);
+      rig.group.position.set(sp.x, WATER_LEVEL + 0.04, sp.z);
+      rig.group.rotation.y = sp.yaw;
+      this.world.scene.add(rig.group);
+      this.boatEntries.push({
+        rig,
+        variant: sp.variant,
+        label: sp.label,
+        pos: new THREE.Vector3(sp.x, WATER_LEVEL + 0.04, sp.z),
+        yaw: sp.yaw,
+        speed: 0,
+        phase: i * 1.9,
+      });
+    }
+    this.syncOwnedVehicles();
+  }
+
+  private syncOwnedVehicles() {
+    const wantAtv = this.getPreferredAtvVariant();
+    if (wantAtv && (!this.atvEntry || this.atvEntry.variant !== wantAtv)) {
+      const spawnX = this.atvEntry ? this.atvEntry.pos.x : 16;
+      const spawnZ = this.atvEntry ? this.atvEntry.pos.z : 12;
+      const spawnYaw = this.atvEntry ? this.atvEntry.yaw : -0.6;
+      if (this.atvEntry) {
+        this.world.scene.remove(this.atvEntry.rig.group);
+      }
+      const rig = buildAtvMesh(wantAtv, !this.isSoftwareGl);
+      const gy = groundHeightAt(spawnX, spawnZ);
+      rig.group.position.set(spawnX, gy, spawnZ);
+      rig.group.rotation.y = spawnYaw;
+      this.world.scene.add(rig.group);
+      this.atvEntry = {
+        rig,
+        variant: wantAtv,
+        pos: new THREE.Vector3(spawnX, gy, spawnZ),
+        yaw: spawnYaw,
+        speed: 0,
+        steerAngle: 0,
+      };
+    }
+
+    // Upgrade Heron Lake boat visual live when player buys a Skiff or Duck Boat
+    const wantBoat = this.getPreferredBoatVariant();
+    const lakeBoat = this.boatEntries[0];
+    if (lakeBoat && lakeBoat.variant !== wantBoat && this.activeVehicle?.kind !== 'boat') {
+      this.world.scene.remove(lakeBoat.rig.group);
+      const rig = buildBoatMesh(wantBoat);
+      rig.group.position.copy(lakeBoat.pos);
+      rig.group.rotation.y = lakeBoat.yaw;
+      this.world.scene.add(rig.group);
+      lakeBoat.rig = rig;
+      lakeBoat.variant = wantBoat;
+      lakeBoat.label = wantBoat === 'duck' ? 'Marsh Duck Boat' : wantBoat === 'skiff' ? 'Aluminum Skiff' : 'Wooden Rowboat';
+    }
+  }
+
+  public summonBoat() {
+    if (this.lodge.isInsideLodge(this.playerPos.x, this.playerPos.z)) {
+      this.callbacks.onNotify('Step outside the lodge to spawn your boat', 'warn');
+      return;
+    }
+    if (this.activeVehicle?.kind === 'boat') {
+      this.callbacks.onNotify('Already inside your boat', 'info');
+      return;
+    }
+    const wantBoat = this.getPreferredBoatVariant();
+    const boatLabel =
+      wantBoat === 'duck' ? 'Marsh Duck Boat' : wantBoat === 'skiff' ? 'Aluminum Skiff' : 'Wooden Rowboat';
+    const sx = this.playerPos.x - Math.sin(this.yaw) * 4.2;
+    const sz = this.playerPos.z - Math.cos(this.yaw) * 4.2;
+    const groundY = groundHeightAt(sx, sz);
+    const sy = Math.max(WATER_LEVEL + 0.04, groundY + 0.06);
+    const spawnYaw = this.yaw + Math.PI * 0.5;
+
+    let entry = this.boatEntries[0];
+    if (!entry || entry.variant !== wantBoat) {
+      if (entry) this.world.scene.remove(entry.rig.group);
+      const rig = buildBoatMesh(wantBoat);
+      this.world.scene.add(rig.group);
+      if (entry) {
+        entry.rig = rig;
+        entry.variant = wantBoat;
+        entry.label = boatLabel;
+      } else {
+        entry = {
+          rig,
+          variant: wantBoat,
+          label: boatLabel,
+          pos: new THREE.Vector3(sx, sy, sz),
+          yaw: spawnYaw,
+          speed: 0,
+          phase: 0,
+        };
+        this.boatEntries.push(entry);
+      }
+    }
+    entry.pos.set(sx, sy, sz);
+    entry.yaw = spawnYaw;
+    entry.speed = 0;
+    entry.rig.group.position.copy(entry.pos);
+    entry.rig.group.rotation.set(0, entry.yaw, 0);
+    this.callbacks.onNotify(`${boatLabel} spawned ahead — press [E] to board`, 'success');
+  }
+
+  public summonAtv() {
+    const wantAtv = this.getPreferredAtvVariant();
+    if (!wantAtv) {
+      this.callbacks.onNotify('Purchase an ATV at the Outfitter Shop first (ATV & Boats tab)', 'warn');
+      return;
+    }
+    if (this.lodge.isInsideLodge(this.playerPos.x, this.playerPos.z)) {
+      this.callbacks.onNotify('Step outside the lodge to summon your ATV', 'warn');
+      return;
+    }
+    if (this.activeVehicle?.kind === 'atv') {
+      this.callbacks.onNotify('Already riding your ATV', 'info');
+      return;
+    }
+    const sx = this.playerPos.x - Math.sin(this.yaw) * 3.8;
+    const sz = this.playerPos.z - Math.cos(this.yaw) * 3.8;
+    const sy = groundHeightAt(sx, sz);
+    if (sy < WATER_LEVEL - 0.15) {
+      this.callbacks.onNotify('Move to dry land to summon your ATV', 'warn');
+      return;
+    }
+    this.syncOwnedVehicles();
+    if (this.atvEntry) {
+      this.atvEntry.pos.set(sx, sy, sz);
+      this.atvEntry.yaw = this.yaw + Math.PI * 0.5;
+      this.atvEntry.speed = 0;
+      this.atvEntry.rig.group.position.copy(this.atvEntry.pos);
+      this.atvEntry.rig.group.rotation.set(0, this.atvEntry.yaw, 0);
+      this.callbacks.onNotify('ATV summoned nearby — press [E] to ride', 'success');
+    }
+  }
+
+  private exitActiveVehicle() {
+    if (!this.activeVehicle) return;
+    if (this.activeVehicle.kind === 'atv' && this.atvEntry) {
+      const sideX = this.atvEntry.pos.x + Math.cos(this.atvEntry.yaw) * 1.45;
+      const sideZ = this.atvEntry.pos.z - Math.sin(this.atvEntry.yaw) * 1.45;
+      this.playerPos.set(sideX, groundHeightAt(sideX, sideZ) + 1.68, sideZ);
+      this.atvEntry.speed = 0;
+      this.callbacks.onNotify('Dismounted ATV', 'info');
+    } else if (this.activeVehicle.kind === 'boat') {
+      const b = this.boatEntries[this.activeVehicle.index];
+      if (b) {
+        // Place player on nearest reachable shallow/dry bank or gently beside boat deck
+        const shore = this.findNearestReachableShore(b.pos.x, b.pos.z);
+        if (shore && Math.hypot(shore.x - b.pos.x, shore.z - b.pos.z) < 7.5) {
+          this.playerPos.set(shore.x, Math.max(WATER_LEVEL, groundHeightAt(shore.x, shore.z)) + 1.68, shore.z);
+        } else {
+          const wx = b.pos.x + Math.cos(b.yaw) * 1.3;
+          const wz = b.pos.z - Math.sin(b.yaw) * 1.3;
+          this.playerPos.set(wx, Math.max(WATER_LEVEL - 0.15, groundHeightAt(wx, wz)) + 1.68, wz);
+        }
+        b.speed = 0;
+        this.callbacks.onNotify(`Exited ${b.label}`, 'info');
+      }
+    }
+    this.activeVehicle = null;
+    this.isGrounded = true;
+    audioEngine.stopVehicleAudio();
+    this.syncEquippedVisual();
+  }
+
+  private updateVehicles(dt: number) {
+    const t = this.world.timeUniform.value;
+    // Animate gentle bobbing on parked boats when floating on water; sit flat on dry land
+    for (let i = 0; i < this.boatEntries.length; i++) {
+      const b = this.boatEntries[i];
+      if (this.activeVehicle?.kind === 'boat' && this.activeVehicle.index === i) continue;
+      const gY = groundHeightAt(b.pos.x, b.pos.z);
+      if (gY < WATER_LEVEL - 0.08) {
+        b.rig.group.position.y = WATER_LEVEL + 0.04 + Math.sin(t * 1.25 + b.phase) * 0.028;
+        b.rig.group.rotation.z = Math.sin(t * 0.95 + b.phase) * 0.022;
+        b.rig.group.rotation.x = Math.cos(t * 0.8 + b.phase) * 0.012;
+      } else {
+        b.rig.group.position.y = gY + 0.06;
+        b.rig.group.rotation.z = 0;
+        b.rig.group.rotation.x = 0;
+      }
+    }
+
+    if (!this.activeVehicle) {
+      audioEngine.stopVehicleAudio();
+      return;
+    }
+
+    const kbFwd = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+    const kbTurn = (this.keys.has('KeyA') ? 1 : 0) - (this.keys.has('KeyD') ? 1 : 0);
+    const throttle = kbFwd !== 0 ? kbFwd : this.touchMoveY;
+    const steer = kbTurn !== 0 ? kbTurn : -this.touchMoveX;
+
+    if (this.activeVehicle.kind === 'atv' && this.atvEntry) {
+      const a = this.atvEntry;
+      const maxFwd = a.variant === 'pro' ? 9.5 : 7.8;
+      const maxRev = -3.8;
+      const braking = this.keys.has('Space');
+      if (braking) {
+        a.speed = THREE.MathUtils.lerp(a.speed, 0, Math.min(1, dt * 8));
+      } else if (Math.abs(throttle) > 0.05) {
+        a.speed = THREE.MathUtils.clamp(a.speed + throttle * (a.variant === 'pro' ? 7.2 : 5.8) * dt, maxRev, maxFwd);
+      } else {
+        a.speed *= Math.exp(-3.0 * dt);
+      }
+
+      const steerFactor = Math.min(1, Math.abs(a.speed) / 3.0 + 0.18) * (a.speed >= -0.2 ? 1 : -1);
+      a.yaw += steer * 1.6 * steerFactor * dt;
+      a.steerAngle = THREE.MathUtils.lerp(a.steerAngle, steer * 0.34, Math.min(1, dt * 10));
+
+      const fwdX = -Math.sin(a.yaw);
+      const fwdZ = -Math.cos(a.yaw);
+      const nx = a.pos.x + fwdX * a.speed * dt;
+      const nz = a.pos.z + fwdZ * a.speed * dt;
+      const nh = groundHeightAt(nx, nz);
+      const bridgeYAtNext = getBridgeDeckYAt(nx, nz);
+      const blockedByWater = bridgeYAtNext === null && nh < WATER_LEVEL - 0.55;
+      const blockedByEdge = Math.hypot(nx, nz) >= PLAYABLE_RADIUS - 12 && !isTrainingRangeArea(nx, nz);
+      if (!blockedByWater && !blockedByEdge) {
+        a.pos.x = nx;
+        a.pos.z = nz;
+        this.distSinceLastSave += Math.abs(a.speed) * dt;
+      } else {
+        a.speed *= -0.25;
+      }
+      const curBridgeY = getBridgeDeckYAt(a.pos.x, a.pos.z);
+      a.pos.y = curBridgeY !== null ? curBridgeY : groundHeightAt(a.pos.x, a.pos.z);
+
+      // Terrain pitch & roll alignment
+      const hFwd = groundHeightAt(a.pos.x + fwdX * 0.9, a.pos.z + fwdZ * 0.9);
+      const hBack = groundHeightAt(a.pos.x - fwdX * 0.9, a.pos.z - fwdZ * 0.9);
+      const hRight = groundHeightAt(a.pos.x + Math.cos(a.yaw) * 0.65, a.pos.z - Math.sin(a.yaw) * 0.65);
+      const hLeft = groundHeightAt(a.pos.x - Math.cos(a.yaw) * 0.65, a.pos.z + Math.sin(a.yaw) * 0.65);
+      const pitchSlope = Math.atan2(hFwd - hBack, 1.8);
+      const rollSlope = Math.atan2(hLeft - hRight, 1.3);
+
+      a.rig.group.position.copy(a.pos);
+      a.rig.group.rotation.order = 'YXZ';
+      a.rig.group.rotation.y = a.yaw;
+      a.rig.group.rotation.x = THREE.MathUtils.lerp(a.rig.group.rotation.x, pitchSlope, Math.min(1, dt * 8));
+      a.rig.group.rotation.z = THREE.MathUtils.lerp(a.rig.group.rotation.z, rollSlope, Math.min(1, dt * 8));
+
+      // Wheel spin & front wheel pivot visuals
+      const wheelSpin = -(a.speed / 0.34) * dt;
+      for (const w of a.rig.wheels) w.rotation.x += wheelSpin;
+      for (const fp of a.rig.frontPivots) fp.rotation.y = a.steerAngle;
+
+      // Seat camera cleanly above ATV rider position
+      this.playerPos.set(a.pos.x, a.pos.y + 1.56 + Math.sin(t * 14) * Math.min(0.025, Math.abs(a.speed) * 0.002), a.pos.z);
+      this.camera.position.copy(this.playerPos);
+      this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+      this.weaponRig.root.visible = false;
+      const atvMax = a.variant === 'pro' ? 9.5 : 7.8;
+      audioEngine.updateVehicleAudio(
+        'atv',
+        Math.abs(a.speed) / atvMax,
+        Math.abs(throttle),
+        false
+      );
+      return;
+    }
+
+    if (this.activeVehicle.kind === 'boat') {
+      const b = this.boatEntries[this.activeVehicle.index];
+      if (!b) {
+        this.activeVehicle = null;
+        return;
+      }
+      const curGroundY = groundHeightAt(b.pos.x, b.pos.z);
+      const onWater = curGroundY < WATER_LEVEL - 0.08;
+      const boosting = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint;
+      const baseWaterMax = b.variant === 'duck' ? 5.2 : b.variant === 'skiff' ? 4.6 : 3.2;
+      const boostMult = boosting ? 1.68 : 1.0;
+      const waterMax = baseWaterMax * boostMult;
+      const maxSpeed = onWater ? waterMax : waterMax * 0.65;
+      const accel = (onWater ? 3.8 : 2.8) * (boosting ? 1.55 : 1.0);
+      if (Math.abs(throttle) > 0.05) {
+        b.speed = THREE.MathUtils.clamp(b.speed + throttle * accel * dt, -2.4, maxSpeed);
+      } else {
+        b.speed *= Math.exp(-(onWater ? 1.85 : 3.2) * dt);
+      }
+      b.yaw += steer * (b.variant === 'row' ? 1.0 : 1.18) * dt;
+
+      const fwdX = -Math.sin(b.yaw);
+      const fwdZ = -Math.cos(b.yaw);
+      const nx = b.pos.x + fwdX * b.speed * dt;
+      const nz = b.pos.z + fwdZ * b.speed * dt;
+      const insideWorld = Math.hypot(nx, nz) < PLAYABLE_RADIUS || isTrainingBayArea(nx, nz) || isTrainingRangeArea(nx, nz);
+      const insideLodge = this.lodge.isInsideLodge(nx, nz);
+      // Boats glide smoothly on water (including right under the arched river bridge) and across land/shore
+      if (insideWorld && !insideLodge) {
+        b.pos.x = nx;
+        b.pos.z = nz;
+        this.distSinceLastSave += Math.abs(b.speed) * dt;
+      } else {
+        b.speed *= -0.18;
+      }
+      const nextGroundY = groundHeightAt(b.pos.x, b.pos.z);
+      const floating = nextGroundY < WATER_LEVEL - 0.08;
+      b.rig.group.rotation.order = 'YXZ';
+      b.rig.group.rotation.y = b.yaw;
+      if (floating) {
+        b.pos.y = WATER_LEVEL + 0.04 + Math.sin(t * 1.4 + b.phase) * 0.03;
+        b.rig.group.rotation.x = THREE.MathUtils.lerp(b.rig.group.rotation.x, Math.cos(t * 1.0 + b.phase) * 0.015 + b.speed * 0.005, Math.min(1, dt * 8));
+        b.rig.group.rotation.z = THREE.MathUtils.lerp(b.rig.group.rotation.z, Math.sin(t * 1.15 + b.phase) * 0.024 - steer * 0.022, Math.min(1, dt * 8));
+      } else {
+        b.pos.y = nextGroundY + 0.06;
+        const hFwd = groundHeightAt(b.pos.x + fwdX * 1.1, b.pos.z + fwdZ * 1.1);
+        const hBack = groundHeightAt(b.pos.x - fwdX * 1.1, b.pos.z - fwdZ * 1.1);
+        const hRight = groundHeightAt(b.pos.x + Math.cos(b.yaw) * 0.65, b.pos.z - Math.sin(b.yaw) * 0.65);
+        const hLeft = groundHeightAt(b.pos.x - Math.cos(b.yaw) * 0.65, b.pos.z + Math.sin(b.yaw) * 0.65);
+        b.rig.group.rotation.x = THREE.MathUtils.lerp(b.rig.group.rotation.x, Math.atan2(hFwd - hBack, 2.2), Math.min(1, dt * 8));
+        b.rig.group.rotation.z = THREE.MathUtils.lerp(b.rig.group.rotation.z, Math.atan2(hLeft - hRight, 1.3), Math.min(1, dt * 8));
+      }
+      b.rig.group.position.copy(b.pos);
+
+      if (b.rig.motorPivot) {
+        b.rig.motorPivot.rotation.y = THREE.MathUtils.lerp(b.rig.motorPivot.rotation.y, -steer * 0.42, Math.min(1, dt * 8));
+      }
+      if (b.rig.propeller) {
+        b.rig.propeller.rotation.z += (0.8 + Math.abs(b.speed) * (boosting ? 3.5 : 2.6)) * dt;
+      }
+      if (b.rig.oars.length > 0) {
+        const stroke = Math.abs(b.speed) > 0.2 ? Math.sin(t * (boosting ? 4.4 : 2.8)) * 0.38 : 0;
+        for (const o of b.rig.oars) o.rotation.y = stroke;
+      }
+
+      // Seated viewpoint on boat (callers, binoculars & phone allowed; guns stowed)
+      const seatOffset = -0.35;
+      this.playerPos.set(
+        b.pos.x - fwdX * seatOffset,
+        b.pos.y + 1.48,
+        b.pos.z - fwdZ * seatOffset
+      );
+      this.camera.position.copy(this.playerPos);
+      this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+      this.weaponRig.update(dt, 0, false, true, this.swayPhase);
+      audioEngine.updateVehicleAudio(
+        b.variant === 'row' ? 'boat_row' : 'boat_motor',
+        Math.min(1.4, Math.abs(b.speed) / Math.max(0.5, baseWaterMax)),
+        boosting ? Math.max(Math.abs(throttle), 0.9) : Math.abs(throttle),
+        floating
+      );
+    }
+  }
+
+  private removeAnimalByIdQuiet(animalId: string) {
     const idx = this.animals.findIndex((a) => a.id === animalId);
     if (idx !== -1) {
       const a = this.animals[idx];
@@ -406,31 +1076,248 @@ export class WildernessSimulation {
     }
   }
 
+  public removeAnimalAfterHarvest(animalId: string) {
+    this.removeAnimalByIdQuiet(animalId);
+    this.callbacks.onEmitAnimalHarvested?.(animalId);
+  }
+
+  public applyRemoteHarvestIds(ids: string[]) {
+    for (const id of ids) {
+      this.removeAnimalByIdQuiet(id);
+    }
+  }
+
+  private buildRemoteHunterAvatar(player: MultiplayerPlayerState) {
+    const appearance = {
+      hatId: player.hatId,
+      jacketId: player.jacketId,
+      trousersId: player.trousersId,
+      bootsId: player.bootsId,
+      glovesId: player.glovesId,
+      backpackId: player.backpackId,
+      headShape: player.headShape || 'round',
+      skinTone: player.skinTone || '#d8a67d',
+      fallbackColor: player.color || '#3f6e49',
+      equippedTool: player.equippedTool || 'rifle_walnut',
+    };
+    const rig = buildFullBodyAvatar(appearance, {
+      castShadow: !this.isSoftwareGl,
+      labelName: player.name,
+    });
+    const footY = Math.max(WATER_LEVEL - 0.15, player.y - (player.crouching ? 1.05 : 1.68));
+    rig.root.position.set(player.x, footY, player.z);
+    rig.root.rotation.y = player.yaw;
+    rig.lastWorldPos.copy(rig.root.position);
+    this.world.scene.add(rig.root);
+
+    return {
+      rig,
+      appearanceKey: getAppearanceKey(appearance),
+      targetPos: new THREE.Vector3(player.x, footY, player.z),
+      targetYaw: player.yaw,
+      targetPitch: player.pitch,
+      crouching: player.crouching,
+      aiming: player.aiming,
+      grounded: player.grounded !== false,
+      reloading: Boolean(player.reloading),
+      moveSpeed: player.moveSpeed || 0,
+      equippedTool: player.equippedTool || 'rifle_walnut',
+    };
+  }
+
+  public forceSendPlayerState() {
+    this.callbacks.onEmitPlayerState?.({
+      x: this.playerPos.x,
+      y: this.playerPos.y,
+      z: this.playerPos.z,
+      yaw: this.yaw,
+      pitch: this.pitch,
+      crouching: this.isCrouching,
+      aiming: this.isAiming,
+      grounded: this.isGrounded,
+      reloading: this.reloadLockTimer > 0,
+      moveSpeed: Math.hypot(this.playerVel.x, this.playerVel.z),
+      equippedTool: this.currentVisualMode,
+      hatId: this.savedState.equippedHat,
+      jacketId: this.savedState.equippedJacket,
+      trousersId: this.savedState.equippedTrousers,
+      bootsId: this.savedState.equippedBoots,
+      glovesId: this.savedState.equippedGloves,
+      backpackId: this.savedState.equippedBackpack,
+      headShape: this.savedState.avatarHeadShape || 'round',
+      skinTone: this.savedState.avatarSkinTone || '#d8a67d',
+    });
+  }
+
+  private disposeAvatarEntry(entry: { rig: FullBodyAvatarRig }) {
+    this.world.scene.remove(entry.rig.root);
+    disposeFullBodyAvatar(entry.rig);
+  }
+
+  public syncRemotePlayers(players: MultiplayerPlayerState[]) {
+    const activeIds = new Set(players.map((p) => p.id));
+    for (const [id, entry] of this.remoteAvatars.entries()) {
+      if (!activeIds.has(id)) {
+        this.disposeAvatarEntry(entry);
+        this.remoteAvatars.delete(id);
+      }
+    }
+    for (const p of players) {
+      const footY = Math.max(WATER_LEVEL - 0.15, p.y - (p.crouching ? 1.05 : 1.68));
+      const nextAppearanceKey = getAppearanceKey({
+        hatId: p.hatId,
+        jacketId: p.jacketId,
+        trousersId: p.trousersId,
+        bootsId: p.bootsId,
+        glovesId: p.glovesId,
+        backpackId: p.backpackId,
+        headShape: p.headShape || 'round',
+        skinTone: p.skinTone || '#d8a67d',
+        fallbackColor: p.color || '#3f6e49',
+      });
+      const existing = this.remoteAvatars.get(p.id);
+      if (existing && existing.appearanceKey !== nextAppearanceKey) {
+        this.disposeAvatarEntry(existing);
+        this.remoteAvatars.set(p.id, this.buildRemoteHunterAvatar(p));
+      } else if (existing) {
+        existing.targetPos.set(p.x, footY, p.z);
+        existing.targetYaw = p.yaw;
+        existing.targetPitch = p.pitch;
+        existing.crouching = p.crouching;
+        existing.aiming = p.aiming;
+        existing.grounded = p.grounded !== false;
+        existing.reloading = Boolean(p.reloading);
+        existing.moveSpeed = p.moveSpeed || 0;
+        const tool = p.equippedTool || 'none';
+        if (existing.equippedTool !== tool) {
+          existing.equippedTool = tool;
+          replaceAvatarTool(existing.rig, tool);
+        }
+      } else {
+        this.remoteAvatars.set(p.id, this.buildRemoteHunterAvatar(p));
+      }
+    }
+  }
+
+  public triggerRemoteShot(ev: RemoteShotEvent) {
+    const isBow = ev.weaponMode === 'bow_compound';
+    const isShotgun = ev.weaponMode === 'shotgun' || ev.weaponMode === 'shotgun_pump';
+    if (isBow) {
+      audioEngine.playBowRelease();
+    } else {
+      audioEngine.playGunshot(isShotgun ? 'shotgun' : 'rifle');
+    }
+
+    const origin = new THREE.Vector3(ev.x, ev.y, ev.z);
+    const dir = new THREE.Vector3(ev.dx, ev.dy, ev.dz).normalize();
+    const len = isBow ? 36 : 75;
+    const tracerGeo = new THREE.CylinderGeometry(0.012, 0.018, len, 5);
+    tracerGeo.rotateX(Math.PI / 2);
+    const tracerMat = new THREE.MeshBasicMaterial({
+      color: isBow ? 0x38bdf8 : 0xfbbf24,
+      transparent: true,
+      opacity: 0.72,
+    });
+    const tracer = new THREE.Mesh(tracerGeo, tracerMat);
+    tracer.position.copy(origin).addScaledVector(dir, len * 0.5);
+    tracer.lookAt(origin.clone().addScaledVector(dir, len));
+    this.world.scene.add(tracer);
+    this.remoteTracers.push({ mesh: tracer, age: 0, maxAge: 0.18 });
+  }
+
+  private updateRemoteAvatars(dt: number) {
+    const alpha = Math.min(1, dt * 12);
+    for (const entry of this.remoteAvatars.values()) {
+      const prevX = entry.rig.root.position.x;
+      const prevZ = entry.rig.root.position.z;
+      entry.rig.root.position.lerp(entry.targetPos, alpha);
+      const movedSpeed = Math.hypot(
+        entry.rig.root.position.x - prevX,
+        entry.rig.root.position.z - prevZ
+      ) / Math.max(0.001, dt);
+      let diff = entry.targetYaw - entry.rig.root.rotation.y;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      entry.rig.root.rotation.y += diff * alpha;
+
+      updateFullBodyAvatarAnimation(entry.rig, {
+        dt,
+        moveSpeed: Math.max(entry.moveSpeed, movedSpeed * 0.85),
+        crouching: entry.crouching,
+        aiming: entry.aiming,
+        grounded: entry.grounded,
+        reloading: entry.reloading,
+        pitch: entry.targetPitch,
+        equippedTool: entry.equippedTool,
+      });
+    }
+
+    for (let i = this.remoteTracers.length - 1; i >= 0; i--) {
+      const tr = this.remoteTracers[i];
+      tr.age += dt;
+      const mat = tr.mesh.material as THREE.MeshBasicMaterial;
+      mat.opacity = Math.max(0, 0.72 * (1 - tr.age / tr.maxAge));
+      if (tr.age >= tr.maxAge) {
+        this.world.scene.remove(tr.mesh);
+        tr.mesh.geometry.dispose();
+        mat.dispose();
+        this.remoteTracers.splice(i, 1);
+      }
+    }
+  }
+
   private getActiveItem(): GameItem | null {
     const id = this.savedState.hotbar[this.savedState.activeHotbarIndex];
     if (!id) return null;
     return ITEM_MAP[id] || null;
   }
 
+  private getAmmoIdForWeapon(item: GameItem): string {
+    const cal = item.caliber || '.243 / .308';
+    const byCal = this.savedState.equippedAmmoByCaliber?.[cal];
+    if (byCal) return byCal;
+    if (cal === '12 Gauge') return this.savedState.equippedShotgunAmmoId;
+    if (cal === ".45-70 Gov't") return 'ammo_4570_flatnose';
+    if (cal === '.338 Win Mag') return 'ammo_338_magnum';
+    if (cal === 'Carbon Arrow') return 'ammo_arrow_broadhead';
+    return this.savedState.equippedRifleAmmoId;
+  }
+
+  private isItemBlockedOnBoat(item: GameItem | null): boolean {
+    if (this.activeVehicle?.kind !== 'boat' || !item) return false;
+    return item.category !== 'caller' && item.id !== 'equip_binoculars';
+  }
+
   private syncEquippedVisual() {
     if (this.phoneOpen) {
+      this.currentVisualMode = 'phone';
       this.weaponRig.setVisual('phone');
       return;
     }
     const item = this.getActiveItem();
-    if (!item) {
+    if (!item || this.isItemBlockedOnBoat(item)) {
+      this.currentVisualMode = 'none';
       this.weaponRig.setVisual('none');
       return;
     }
     let visual: ActiveEquipmentVisual = 'none';
     if (item.category === 'weapon') {
-      if (item.caliber === '12 Gauge') {
+      if (item.weaponType === 'bow_compound' || item.fireMode === 'bow') {
+        visual = 'bow_compound';
+      } else if (item.weaponType === 'shotgun_pump' || item.weaponType === 'shotgun_semi') {
+        visual = 'shotgun_pump';
+      } else if (item.caliber === '12 Gauge') {
         visual = 'shotgun';
+      } else if (item.weaponType === 'rifle_lever') {
+        visual = 'rifle_lever';
+      } else if (item.weaponType === 'rifle_338' || item.weaponType === 'rifle_375' || item.weaponType === 'rifle_223') {
+        visual = 'rifle_338';
       } else {
-        visual =
-          item.id === 'rifle_tikka_synthetic' || this.savedState.equippedRifleFinish === 'synthetic'
-            ? 'rifle_synthetic'
-            : 'rifle_walnut';
+        const fin = this.savedState.equippedRifleFinish;
+        if (fin === 'camo') visual = 'rifle_camo';
+        else if (fin === 'blued') visual = 'rifle_blued';
+        else if (fin === 'synthetic' || item.id === 'rifle_tikka_synthetic') visual = 'rifle_synthetic';
+        else visual = 'rifle_walnut';
       }
     } else if (item.id === 'equip_binoculars') {
       visual = 'binoculars';
@@ -441,6 +1328,7 @@ export class WildernessSimulation {
     } else if (item.category === 'consumable') {
       visual = 'consumable';
     }
+    this.currentVisualMode = visual;
     this.weaponRig.setVisual(visual);
   }
 
@@ -459,12 +1347,19 @@ export class WildernessSimulation {
         { x: 205, z: 205, r: 110 },
         { x: -245, z: -245, r: 95 },
       ],
-      pine_marten: [{ x: -195, z: -125, r: 105 }],
+      pine_marten: [
+        { x: -195, z: -125, r: 105 },
+        { x: -580, z: -420, r: 130 },
+      ],
       moose: [
         { x: 25, z: -315, r: 95 },
         { x: 195, z: -195, r: 65 },
+        { x: -640, z: -475, r: 145 },
       ],
-      elk: [{ x: 185, z: 185, r: 115 }],
+      elk: [
+        { x: 185, z: 185, r: 115 },
+        { x: -535, z: 515, r: 140 },
+      ],
       sika_deer: [
         { x: 20, z: -285, r: 90 },
         { x: 125, z: -145, r: 65 },
@@ -472,6 +1367,71 @@ export class WildernessSimulation {
       muntjac: [
         { x: -62, z: -60, r: 42 },
         { x: 15, z: -265, r: 75 },
+      ],
+      white_tailed_deer: [
+        { x: 495, z: -485, r: 185 },
+        { x: 105, z: 65, r: 115 },
+      ],
+      bison: [
+        { x: 585, z: 25, r: 175 },
+      ],
+      mountain_lion: [
+        { x: -535, z: 525, r: 165 },
+        { x: 245, z: 235, r: 115 },
+      ],
+      brown_bear: [
+        { x: -640, z: -480, r: 180 },
+        { x: -205, z: -140, r: 105 },
+      ],
+      bighorn_sheep: [
+        { x: 230, z: 225, r: 120 },
+        { x: -555, z: 495, r: 130 },
+        { x: -290, z: -290, r: 95 },
+      ],
+      golden_eagle: [
+        { x: -530, z: 515, r: 145 },
+        { x: 225, z: 220, r: 130 },
+      ],
+      axis_deer: [
+        { x: 470, z: -240, r: 155 },
+        { x: 515, z: -480, r: 140 },
+      ],
+      mule_deer: [
+        { x: -495, z: 485, r: 150 },
+        { x: 205, z: 195, r: 130 },
+      ],
+      black_bear: [
+        { x: -200, z: -130, r: 120 },
+        { x: 495, z: -530, r: 135 },
+      ],
+      coyote: [
+        { x: 545, z: 85, r: 165 },
+        { x: -115, z: 125, r: 110 },
+      ],
+      bobcat: [
+        { x: -520, z: 515, r: 150 },
+        { x: -180, z: -110, r: 115 },
+      ],
+      mountain_goat: [
+        { x: -285, z: -285, r: 105 },
+        { x: 235, z: 230, r: 105 },
+      ],
+      pronghorn: [
+        { x: 600, z: 35, r: 175 },
+        { x: 525, z: -55, r: 145 },
+      ],
+      wild_turkey: [
+        { x: 490, z: -510, r: 140 },
+        { x: -95, z: -45, r: 95 },
+      ],
+      snow_goose: [
+        { x: 175, z: -145, r: 62 },
+        { x: 610, z: -140, r: 38 },
+        { x: 25, z: -315, r: 58 },
+      ],
+      ptarmigan: [
+        { x: -275, z: -275, r: 100 },
+        { x: 225, z: 220, r: 95 },
       ],
     };
 
@@ -483,6 +1443,7 @@ export class WildernessSimulation {
         const dist = 12 + Math.random() * a.r;
         const x = THREE.MathUtils.clamp(a.x + Math.cos(ang) * dist, -PLAYABLE_RADIUS + 25, PLAYABLE_RADIUS - 25);
         const z = THREE.MathUtils.clamp(a.z + Math.sin(ang) * dist, -PLAYABLE_RADIUS + 25, PLAYABLE_RADIUS - 25);
+        if (isTrainingBayArea(x, z)) continue;
         const y = groundHeightAt(x, z);
         if (y > WATER_LEVEL + 0.2) return new THREE.Vector3(x, y, z);
       }
@@ -490,17 +1451,18 @@ export class WildernessSimulation {
       return new THREE.Vector3(fb.x, Math.max(WATER_LEVEL + 0.3, groundHeightAt(fb.x, fb.z)), fb.z);
     }
 
-    for (let attempt = 0; attempt < 38; attempt++) {
+    for (let attempt = 0; attempt < 42; attempt++) {
       const angle = Math.random() * Math.PI * 2;
-      const dist = 42 + Math.random() * 410;
+      const dist = 42 + Math.random() * (PLAYABLE_RADIUS - 90);
       const x = Math.cos(angle) * dist;
       const z = Math.sin(angle) * dist;
+      if (isTrainingBayArea(x, z)) continue;
       const hab = getHabitatAt(x, z);
       const y = groundHeightAt(x, z);
       if (spec.canSwim && spec.category === 'bird' && (hab === 'lake' || hab === 'marsh')) {
         if (y < WATER_LEVEL - 0.1) return new THREE.Vector3(x, WATER_LEVEL, z);
       }
-      if (!spec.habitats.includes(hab) && attempt < 26) continue;
+      if (!spec.habitats.includes(hab) && attempt < 28) continue;
       if (y < WATER_LEVEL + 0.15) continue;
       return new THREE.Vector3(x, y, z);
     }
@@ -510,7 +1472,7 @@ export class WildernessSimulation {
   }
 
   private isDryLand(x: number, z: number): boolean {
-    return groundHeightAt(x, z) > WATER_LEVEL + 0.32 && !isWaterAt(x, z);
+    return !isTrainingBayArea(x, z) && groundHeightAt(x, z) > WATER_LEVEL + 0.32 && !isWaterAt(x, z);
   }
 
   private pickDryTarget(
@@ -633,17 +1595,10 @@ export class WildernessSimulation {
     rig.root.rotation.y = headingRad;
     this.world.scene.add(rig.root);
 
-    // Soft contact shadow directly under animal
+    // Soft contact shadow directly under animal (shared geometry & material for zero overhead)
     const shadowSize = Math.max(0.7, spec.bodyScale * 1.4);
-    const shadowPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(shadowSize, shadowSize),
-      new THREE.MeshBasicMaterial({
-        map: this.textures.radialShadow,
-        transparent: true,
-        depthWrite: false,
-        opacity: 0.42,
-      })
-    );
+    const shadowPlane = new THREE.Mesh(this.sharedUnitPlaneGeo, this.sharedAnimalShadowMat!);
+    shadowPlane.scale.set(shadowSize, shadowSize, 1);
     shadowPlane.rotation.x = -Math.PI / 2;
     shadowPlane.position.set(spawn.x, groundHeightAt(spawn.x, spawn.z) + 0.03, spawn.z);
     shadowPlane.visible = flyAltitude < 8;
@@ -722,41 +1677,53 @@ export class WildernessSimulation {
       }
     }
 
-    // Generous common & scenic herds across trails, meadows, riverbanks & outposts so wildlife is easy to spot
+    // Scenic common & new species herds across trails, meadows, prairie & alpine regions (balanced for crisp FPS)
     const extraCommonHerds: { id: SpeciesId; x: number; z: number; count: number }[] = [
-      { id: 'roe_deer', x: -34, z: -42, count: 4 },
-      { id: 'roe_deer', x: 56, z: 46, count: 4 },
-      { id: 'roe_deer', x: -115, z: 86, count: 4 },
-      { id: 'roe_deer', x: 28, z: -78, count: 3 },
-      { id: 'roe_deer', x: 18, z: 62, count: 3 },
-      { id: 'fallow_deer', x: -88, z: 112, count: 4 },
-      { id: 'fallow_deer', x: 96, z: -28, count: 4 },
-      { id: 'fallow_deer', x: -55, z: -115, count: 3 },
-      { id: 'red_deer', x: -135, z: -68, count: 4 },
-      { id: 'red_deer', x: 128, z: 98, count: 4 },
-      { id: 'red_deer', x: 64, z: -135, count: 3 },
-      { id: 'elk', x: 170, z: 165, count: 3 },
+      { id: 'roe_deer', x: -34, z: -42, count: 3 },
+      { id: 'roe_deer', x: 56, z: 46, count: 3 },
+      { id: 'roe_deer', x: -115, z: 86, count: 3 },
+      { id: 'roe_deer', x: 28, z: -78, count: 2 },
+      { id: 'fallow_deer', x: -88, z: 112, count: 3 },
+      { id: 'fallow_deer', x: 96, z: -28, count: 3 },
+      { id: 'red_deer', x: -135, z: -68, count: 3 },
+      { id: 'red_deer', x: 128, z: 98, count: 3 },
+      { id: 'elk', x: 170, z: 165, count: 2 },
       { id: 'moose', x: 35, z: -275, count: 2 },
-      { id: 'wild_boar', x: -155, z: -125, count: 4 },
-      { id: 'wild_boar', x: 42, z: -205, count: 3 },
-      { id: 'wild_boar', x: -68, z: 158, count: 3 },
-      { id: 'wild_boar', x: 95, z: 38, count: 3 },
+      { id: 'wild_boar', x: -155, z: -125, count: 3 },
+      { id: 'wild_boar', x: 42, z: -205, count: 2 },
       { id: 'red_fox', x: 42, z: -34, count: 2 },
-      { id: 'red_fox', x: -88, z: 145, count: 2 },
       { id: 'red_fox', x: -24, z: 88, count: 2 },
-      { id: 'rabbit', x: 30, z: 28, count: 4 },
-      { id: 'rabbit', x: -32, z: 38, count: 4 },
-      { id: 'rabbit', x: 75, z: -18, count: 4 },
-      { id: 'european_hare', x: -118, z: 138, count: 4 },
-      { id: 'european_hare', x: 48, z: 112, count: 3 },
-      { id: 'pheasant', x: -48, z: 42, count: 4 },
-      { id: 'pheasant', x: 78, z: 22, count: 4 },
-      { id: 'pheasant', x: -72, z: -28, count: 3 },
-      { id: 'wood_pigeon', x: 58, z: -38, count: 4 },
-      { id: 'mallard_duck', x: 175, z: -145, count: 5 },
-      { id: 'mallard_duck', x: -58, z: -58, count: 4 },
-      { id: 'canada_goose', x: 58, z: 52, count: 4 },
+      { id: 'rabbit', x: 30, z: 28, count: 3 },
+      { id: 'rabbit', x: -32, z: 38, count: 3 },
+      { id: 'european_hare', x: -118, z: 138, count: 3 },
+      { id: 'pheasant', x: -48, z: 42, count: 3 },
+      { id: 'pheasant', x: 78, z: 22, count: 3 },
+      { id: 'wood_pigeon', x: 58, z: -38, count: 3 },
+      { id: 'mallard_duck', x: 175, z: -145, count: 4 },
+      { id: 'mallard_duck', x: -58, z: -58, count: 3 },
+      { id: 'canada_goose', x: 58, z: 52, count: 3 },
       { id: 'canada_goose', x: 25, z: -315, count: 3 },
+      { id: 'white_tailed_deer', x: 510, z: -515, count: 3 },
+      { id: 'white_tailed_deer', x: 108, z: 72, count: 3 },
+      { id: 'axis_deer', x: 490, z: -220, count: 3 },
+      { id: 'mule_deer', x: -485, z: 495, count: 3 },
+      { id: 'mule_deer', x: 205, z: 190, count: 3 },
+      { id: 'black_bear', x: -185, z: -125, count: 2 },
+      { id: 'coyote', x: 525, z: 68, count: 2 },
+      { id: 'coyote', x: -95, z: 120, count: 2 },
+      { id: 'bobcat', x: -515, z: 515, count: 2 },
+      { id: 'mountain_goat', x: -275, z: -275, count: 3 },
+      { id: 'pronghorn', x: 590, z: 42, count: 3 },
+      { id: 'wild_turkey', x: 48, z: -48, count: 3 },
+      { id: 'wild_turkey', x: 495, z: -515, count: 3 },
+      { id: 'snow_goose', x: 165, z: -150, count: 3 },
+      { id: 'ptarmigan', x: -268, z: -268, count: 3 },
+      { id: 'bison', x: 585, z: 36, count: 4 },
+      { id: 'mountain_lion', x: -530, z: 520, count: 2 },
+      { id: 'brown_bear', x: -640, z: -480, count: 2 },
+      { id: 'bighorn_sheep', x: 235, z: 225, count: 3 },
+      { id: 'mallard_duck', x: 610, z: -140, count: 3 },
+      { id: 'canada_goose', x: 590, z: -158, count: 3 },
     ];
     for (const herd of extraCommonHerds) {
       const spec = SPECIES_MAP[herd.id];
@@ -767,7 +1734,7 @@ export class WildernessSimulation {
       }
     }
 
-    // Cohesive V-Formation Flying Bird Flocks patrolling frequently overhead across valleys, ponds & trails (11–19m shootable height)
+    // Cohesive V-Formation Flying Bird Flocks gliding calmly across valleys, canyons & lakes unless spooked by gunfire
     const flockConfigs: {
       id: SpeciesId;
       sx: number;
@@ -777,14 +1744,22 @@ export class WildernessSimulation {
       alt: number;
       count: number;
     }[] = [
-      { id: 'mallard_duck', sx: -75, sz: -85, tx: 165, tz: -135, alt: 13.5, count: 6 },
-      { id: 'canada_goose', sx: 95, sz: 90, tx: -110, tz: -55, alt: 17.5, count: 5 },
-      { id: 'wood_pigeon', sx: -115, sz: 45, tx: 85, tz: -35, alt: 12.5, count: 5 },
-      { id: 'mallard_duck', sx: 145, sz: -180, tx: -40, tz: 45, alt: 14.5, count: 5 },
-      { id: 'canada_goose', sx: 15, sz: -230, tx: 45, tz: 115, alt: 18.5, count: 5 },
-      { id: 'wood_pigeon', sx: 28, sz: 78, tx: -55, tz: -48, alt: 12.0, count: 5 },
-      { id: 'mallard_duck', sx: -35, sz: 120, tx: 65, tz: -95, alt: 14.0, count: 5 },
-      { id: 'canada_goose', sx: -165, sz: -25, tx: 125, tz: 35, alt: 16.5, count: 4 },
+      { id: 'mallard_duck', sx: -75, sz: -85, tx: 165, tz: -135, alt: 14.5, count: 6 },
+      { id: 'canada_goose', sx: 95, sz: 90, tx: -110, tz: -55, alt: 18.5, count: 5 },
+      { id: 'wood_pigeon', sx: -115, sz: 45, tx: 85, tz: -35, alt: 13.5, count: 5 },
+      { id: 'mallard_duck', sx: 145, sz: -180, tx: -40, tz: 45, alt: 15.0, count: 5 },
+      { id: 'canada_goose', sx: 15, sz: -230, tx: 45, tz: 115, alt: 19.0, count: 5 },
+      { id: 'wood_pigeon', sx: 28, sz: 78, tx: -55, tz: -48, alt: 13.0, count: 5 },
+      { id: 'mallard_duck', sx: 560, sz: -180, tx: 640, tz: -95, alt: 15.5, count: 5 },
+      { id: 'canada_goose', sx: -590, sz: -420, tx: -480, tz: -520, alt: 18.0, count: 5 },
+      { id: 'golden_eagle', sx: -545, sz: 510, tx: -420, tz: 455, alt: 22.0, count: 2 },
+      { id: 'golden_eagle', sx: 215, sz: 215, tx: 330, tz: 140, alt: 23.0, count: 2 },
+      // Duck Island Bay signature overhead waterfowl flocks circling right over the blind!
+      { id: 'mallard_duck', sx: 142, sz: -120, tx: 192, tz: -162, alt: 11.2, count: 6 },
+      { id: 'mallard_duck', sx: 194, sz: -126, tx: 146, tz: -158, alt: 12.6, count: 5 },
+      { id: 'canada_goose', sx: 138, sz: -168, tx: 202, tz: -118, alt: 13.8, count: 4 },
+      { id: 'snow_goose', sx: 150, sz: -195, tx: 55, tz: -95, alt: 16.5, count: 5 },
+      { id: 'snow_goose', sx: 570, sz: -120, tx: 635, tz: -180, alt: 15.8, count: 4 },
     ];
     flockConfigs.forEach((fl, flIdx) => {
       const spec = SPECIES_MAP[fl.id];
@@ -792,6 +1767,8 @@ export class WildernessSimulation {
       const leaderPos = new THREE.Vector3(fl.sx, 0, fl.sz);
       const target = new THREE.Vector3(fl.tx, 0, fl.tz);
       const headingRad = Math.atan2(fl.tx - fl.sx, fl.tz - fl.sz);
+      const calmSpeed = fl.id === 'golden_eagle' ? 1.85 : 1.25 + Math.random() * 0.35;
+      const panicSpeed = fl.id === 'golden_eagle' ? 6.0 : 4.6 + Math.random() * 0.8;
       const flockGroup: SkyFlockGroup = {
         id: flockId,
         specId: fl.id,
@@ -799,9 +1776,13 @@ export class WildernessSimulation {
         target,
         headingRad,
         altitude: fl.alt,
-        speed: (spec.flySpeed || 15) * 0.86,
+        speed: calmSpeed,
+        calmSpeed,
+        panicSpeed,
+        spookTimer: 0,
       };
       this.skyFlocks.push(flockGroup);
+      this.skyFlockMap.set(flockId, flockGroup);
 
       const fwdX = Math.sin(headingRad);
       const fwdZ = Math.cos(headingRad);
@@ -892,27 +1873,23 @@ export class WildernessSimulation {
     if (type === 'footprint') {
       const isPaw = spec.trackType === 'paw' || spec.trackType === 'rabbit_pad';
       const decalSize = 0.24 * Math.max(0.55, spec.bodyScale);
-      const mat = new THREE.MeshBasicMaterial({
-        map: isPaw ? this.textures.footprintPaw : this.textures.footprintHoof,
-        transparent: true,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-      });
-      mesh = new THREE.Mesh(new THREE.PlaneGeometry(decalSize, decalSize * 1.2), mat);
+      mesh = new THREE.Mesh(
+        this.sharedUnitPlaneGeo,
+        isPaw ? this.sharedTrackMats!.paw : this.sharedTrackMats!.hoof
+      );
+      mesh.scale.set(decalSize, decalSize * 1.2, 1);
       mesh.rotation.x = -Math.PI / 2;
       mesh.rotation.z = -headingRad;
     } else if (type === 'blood') {
-      const mat = new THREE.MeshBasicMaterial({
-        map: this.textures.bloodSplatter,
-        color: bleedRate === 'Vital' ? 0xdc2626 : bleedRate === 'Medium' ? 0xb91c1c : 0x991b1b,
-        transparent: true,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-      });
+      const mat =
+        bleedRate === 'Vital'
+          ? this.sharedTrackMats!.bloodVital
+          : bleedRate === 'Medium'
+          ? this.sharedTrackMats!.bloodMed
+          : this.sharedTrackMats!.bloodLight;
       const size = bleedRate === 'Vital' ? 0.68 : bleedRate === 'Medium' ? 0.54 : 0.42;
-      mesh = new THREE.Mesh(new THREE.PlaneGeometry(size, size), mat);
+      mesh = new THREE.Mesh(this.sharedUnitPlaneGeo, mat);
+      mesh.scale.set(size, size, 1);
       mesh.rotation.x = -Math.PI / 2;
       mesh.rotation.z = Math.random() * Math.PI * 2;
     } else {
@@ -1025,7 +2002,7 @@ export class WildernessSimulation {
 
   private onKeyDown = (e: KeyboardEvent) => {
     if (this.uiBlocked) return;
-    if (e.code === 'KeyH') {
+    if (e.code === 'KeyH' || e.code === 'KeyY') {
       e.preventDefault();
       this.callbacks.onTogglePhone();
       return;
@@ -1085,10 +2062,27 @@ export class WildernessSimulation {
       return;
     }
     if (e.code === 'KeyE') {
+      if (this.activeVehicle) {
+        audioEngine.playUiClick();
+        this.exitActiveVehicle();
+        return;
+      }
       if (this.currentInteractAction) {
         audioEngine.playUiClick();
         this.currentInteractAction();
       }
+      return;
+    }
+    if (e.code === 'KeyV') {
+      this.summonAtv();
+      return;
+    }
+    if (e.code === 'KeyB') {
+      this.summonBoat();
+      return;
+    }
+    if (e.code === 'KeyG' && this.inTrainingRange) {
+      this.launchTrainingClay(e.shiftKey);
       return;
     }
     if (e.code.startsWith('Digit')) {
@@ -1118,6 +2112,10 @@ export class WildernessSimulation {
       return;
     }
     if (e.button === 2) {
+      if (this.isItemBlockedOnBoat(this.getActiveItem())) {
+        this.callbacks.onNotify('Only callers, binoculars, or phone can be used on a boat', 'info');
+        return;
+      }
       this.isAiming = true;
       this.weaponRig.setAiming(true);
     } else if (e.button === 0) {
@@ -1156,7 +2154,7 @@ export class WildernessSimulation {
     const item = this.getActiveItem();
     let minZ = 4;
     let maxZ = 8;
-    if (item?.category === 'weapon' && item.caliber !== '12 Gauge') {
+    if (item?.category === 'weapon' && item.caliber !== '12 Gauge' && item.fireMode !== 'bow') {
       const scope = ITEM_MAP[this.savedState.equippedRifleScopeId];
       if (scope?.magnificationRange) {
         [minZ, maxZ] = scope.magnificationRange;
@@ -1177,14 +2175,37 @@ export class WildernessSimulation {
   private triggerManualReload() {
     const item = this.getActiveItem();
     if (!item || item.category !== 'weapon' || this.reloadLockTimer > 0) return;
+    if (this.activeVehicle?.kind === 'boat') {
+      this.callbacks.onNotify('Firearms cannot be used on a boat — step off to reload', 'warn');
+      return;
+    }
     const maxMag = item.magSize || 4;
     const curMag = this.magCounts[item.id] ?? maxMag;
+
+    const isShotgun = item.caliber === '12 Gauge';
+    const isBow = item.fireMode === 'bow';
+    const ammoId = this.getAmmoIdForWeapon(item);
+    const reloadKind: ReloadAnimKind = isBow
+      ? 'bow'
+      : item.fireMode === 'pump'
+      ? 'pump'
+      : item.fireMode === 'lever'
+      ? 'lever'
+      : isShotgun
+      ? 'shotgun'
+      : 'rifle';
+
+    if (this.inTrainingRange) {
+      this.reloadLockTimer = isBow ? 0.85 : item.fireMode === 'pump' ? 1.25 : isShotgun ? 1.35 : 1.5;
+      this.weaponRig.triggerReload(reloadKind);
+      audioEngine.playReload(isShotgun);
+      this.magCounts[item.id] = maxMag;
+      this.callbacks.onNotify('Training Island: Unlimited range ammo (0 reserve spent)', 'info');
+      return;
+    }
+
     if (curMag >= maxMag) return;
 
-    const ammoId =
-      item.caliber === '12 Gauge'
-        ? this.savedState.equippedShotgunAmmoId
-        : this.savedState.equippedRifleAmmoId;
     const reserve = this.getInventoryQty(ammoId);
     if (reserve <= 0) {
       this.callbacks.onNotify('Out of matching ammunition! Purchase more at the Lodge Shop.', 'warn');
@@ -1192,19 +2213,25 @@ export class WildernessSimulation {
     }
 
     const needed = Math.min(maxMag - curMag, reserve);
-    const isShotgun = item.caliber === '12 Gauge';
-    this.reloadLockTimer = isShotgun ? 1.65 : 1.85;
-    this.weaponRig.triggerReload(isShotgun);
+    this.reloadLockTimer = isBow ? 0.95 : item.fireMode === 'pump' ? 1.55 : isShotgun ? 1.65 : 1.85;
+    this.weaponRig.triggerReload(reloadKind);
     audioEngine.playReload(isShotgun);
 
     this.magCounts[item.id] = curMag + needed;
     this.callbacks.onConsumeItem(ammoId, needed);
-    this.callbacks.onNotify(`Reloaded ${needed} ${ITEM_MAP[ammoId]?.name || 'rounds'}`, 'info');
+    this.callbacks.onNotify(
+      isBow ? 'Nocked Carbon Broadhead Arrow' : `Reloaded ${needed} ${ITEM_MAP[ammoId]?.name || 'rounds'}`,
+      'info'
+    );
   }
 
   private usePrimaryAction() {
     const item = this.getActiveItem();
     if (!item) return;
+    if (this.isItemBlockedOnBoat(item)) {
+      this.callbacks.onNotify('Only callers, binoculars, or phone can be used on a boat', 'info');
+      return;
+    }
 
     // 1. Caller
     if (item.category === 'caller') {
@@ -1272,55 +2299,170 @@ export class WildernessSimulation {
       if (item.id === 'cons_scent_eliminator') {
         this.scentMaskedTimer = 300;
         this.callbacks.onNotify('Scent Eliminator applied (-70% scent range for 5 min).', 'success');
+      } else if (item.id === 'cons_wind_powder') {
+        const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+        const card = dirs[Math.round(((this.weather.windDirectionDeg % 360) / 45)) % 8];
+        this.callbacks.onNotify(
+          `Wind Drift Test: ${this.weather.windSpeedMs.toFixed(1)} m/s blowing ${Math.round(this.weather.windDirectionDeg)}° (${card}).`,
+          'info'
+        );
+      } else if (item.id === 'cons_field_firstaid') {
+        this.stamina = 100;
+        this.sprintExhausted = false;
+        this.staminaBoostTimer = 240;
+        this.callbacks.onNotify('Field Tonic used — full stamina & steady aim!', 'success');
+      } else if (item.id === 'cons_attractant_salt' || item.id === 'cons_doe_estrus') {
+        const targetCats = item.id === 'cons_doe_estrus' ? ['deer'] : ['deer', 'mammal'];
+        let lured = 0;
+        for (const a of this.animals) {
+          if (a.health <= 0 || a.alertState === 'spooked') continue;
+          if (!targetCats.includes(a.spec.category)) continue;
+          if (a.pos.distanceTo(this.playerPos) <= 210) {
+            a.behavior = 'investigate';
+            a.alertState = 'suspicious';
+            const dirToPlayer = this._v1.copy(this.playerPos).sub(a.pos).normalize();
+            a.targetPos.copy(this.playerPos).addScaledVector(dirToPlayer, -20);
+            a.stateTimer = 22 + Math.random() * 10;
+            lured++;
+          }
+        }
+        this.callbacks.onNotify(
+          lured > 0
+            ? `${item.name} deployed — ${lured} nearby animal${lured === 1 ? '' : 's'} drawn downwind!`
+            : `${item.name} deployed — scent drift active in area.`,
+          'success'
+        );
+      } else if (item.id === 'cons_hand_warmers') {
+        this.stamina = 100;
+        this.sprintExhausted = false;
+        this.staminaBoostTimer = 300;
+        this.scentMaskedTimer = Math.max(this.scentMaskedTimer, 180);
+        this.callbacks.onNotify('Thermal Pack active — steady hands & stamina boost for 5 min!', 'success');
+      } else if (item.id === 'cons_range_snack') {
+        this.stamina = 100;
+        this.sprintExhausted = false;
+        this.staminaBoostTimer = 210;
+        this.callbacks.onNotify('Trail Jerky Ration eaten — full stamina restored!', 'success');
+      } else if (item.id === 'cons_duck_decoys') {
+        let calmed = 0;
+        for (const a of this.animals) {
+          if (a.health <= 0 || a.spec.category !== 'bird' || !a.spec.canSwim) continue;
+          if (a.pos.distanceTo(this.playerPos) <= 220) {
+            a.alertState = 'calm';
+            a.behavior = 'investigate';
+            a.targetPos.set(
+              this.playerPos.x + (Math.random() - 0.5) * 28,
+              WATER_LEVEL,
+              this.playerPos.z + (Math.random() - 0.5) * 28
+            );
+            a.stateTimer = 24;
+            calmed++;
+          }
+        }
+        this.callbacks.onNotify(
+          calmed > 0
+            ? `Mallard Decoys spread — ${calmed} waterfowl drawn to your bay!`
+            : 'Mallard Decoys deployed — ready for incoming flocks.',
+          'success'
+        );
       } else {
         this.stamina = 100;
+        this.sprintExhausted = false;
         this.staminaBoostTimer = 180;
         this.callbacks.onNotify('Stamina restored & recovery boosted!', 'success');
       }
       return;
     }
 
-    // 4. Firearms
+    // 4. Firearms & Compound Bow
     if (item.category !== 'weapon') return;
     if (this.shotCooldown > 0 || this.reloadLockTimer > 0) return;
 
     const isShotgun = item.caliber === '12 Gauge';
+    const isBow = item.fireMode === 'bow';
+    const fireMode = item.fireMode || (isShotgun ? 'break' : 'bolt');
     const curMag = this.magCounts[item.id] ?? (item.magSize || 4);
-    if (curMag <= 0) {
+    if (!this.inTrainingRange && curMag <= 0) {
       this.triggerManualReload();
       return;
     }
 
-    const ammoId = isShotgun
-      ? this.savedState.equippedShotgunAmmoId
-      : this.savedState.equippedRifleAmmoId;
+    const ammoId = this.getAmmoIdForWeapon(item);
     const ammo = ITEM_MAP[ammoId];
 
-    this.magCounts[item.id] = curMag - 1;
-    this.shotCooldown = isShotgun ? 0.38 : 1.05;
-    this.weaponRig.triggerShoot(!isShotgun);
-    audioEngine.playGunshot(isShotgun ? 'shotgun' : 'rifle');
-    if (!isShotgun) audioEngine.playBoltCycle();
+    // Infinite ammo ONLY inside the Training Island (zero bullet loss on island, exact restore on exit)
+    if (!this.inTrainingRange) {
+      this.magCounts[item.id] = curMag - 1;
+    }
+    this.shotCooldown = isBow ? 0.55 : fireMode === 'pump' ? 0.52 : fireMode === 'lever' ? 0.68 : isShotgun ? 0.38 : 1.05;
+    this.weaponRig.triggerShoot(fireMode);
+    if (isBow) {
+      audioEngine.playBowRelease();
+    } else {
+      audioEngine.playGunshot(isShotgun ? 'shotgun' : 'rifle');
+      if (!isShotgun) audioEngine.playBoltCycle();
+    }
 
-    // Camera recoil kick
-    this.pitch = THREE.MathUtils.clamp(this.pitch + (isShotgun ? 0.042 : 0.028), -1.42, 1.42);
-    this.yaw += (Math.random() - 0.5) * 0.012;
+    // Camera recoil kick scaled to caliber & weapon platform
+    const recoilScale = item.recoil || 1.0;
+    const kickPitch = isBow ? 0.01 : (isShotgun ? 0.036 : 0.025) * recoilScale;
+    this.pitch = THREE.MathUtils.clamp(this.pitch + kickPitch, -1.42, 1.42);
+    this.yaw += (Math.random() - 0.5) * (isBow ? 0.004 : 0.011 * recoilScale);
 
-    // Alert all wildlife within gunshot acoustic radius
+    // Alert all wildlife and sky birds within acoustic radius (compound bow is near-silent!)
     const shotPos = this.playerPos.clone();
+    const animalSpookDist = isBow ? 24 : 175;
+    const flockSpookDist = isBow ? 42 : 260;
+    if (!isBow) {
+      this.world.spookAmbientBirds();
+    }
+    for (const fl of this.skyFlocks) {
+      if (Math.hypot(fl.pos.x - shotPos.x, fl.pos.z - shotPos.z) < flockSpookDist) {
+        fl.spookTimer = isBow ? 4.0 : 9.5;
+      }
+    }
     for (const a of this.animals) {
       if (a.health <= 0) continue;
       const dist = a.pos.distanceTo(shotPos);
-      if (dist < 175) {
+      if (dist < animalSpookDist) {
         a.alertState = 'spooked';
         a.suspicion = 1;
         this.makeAnimalFleeFrom(a, shotPos);
       }
     }
 
-    // Ballistics Raycast (1 bullet for rifle/slug, N pellets with choke spread for buck/birdshot)
+    // Broadcast shot tracer/sound to Co-Op teammates
+    this._dirFwd.set(0, 0, -1).applyEuler(this.camera.rotation);
+    this.weaponRig.getMuzzleWorldPos(this._v1);
+    this.callbacks.onEmitPlayerShot?.({
+      x: this._v1.x,
+      y: this._v1.y,
+      z: this._v1.z,
+      dx: this._dirFwd.x,
+      dy: this._dirFwd.y,
+      dz: this._dirFwd.z,
+      weaponMode: this.currentVisualMode,
+    });
+
+    // Ballistics Raycast (1 bullet for rifle/slug/arrow, N pellets with choke spread for buck/birdshot)
     const pellets = ammo?.pellets || 1;
-    const spreadRad = pellets > 1 ? (ammoId === 'ammo_12g_birdshot' ? 0.045 : 0.032) : this.isAiming ? 0.0008 : 0.015;
+    const isHeritageDouble = item.id === 'shotgun_vintage_double';
+    const spreadRad =
+      pellets > 1
+        ? ammoId === 'ammo_12g_birdshot'
+          ? isHeritageDouble
+            ? 0.088
+            : 0.068
+          : isHeritageDouble
+          ? 0.056
+          : 0.036
+        : this.isAiming
+        ? isBow
+          ? 0.0022
+          : 0.0008
+        : isBow
+        ? 0.018
+        : 0.015;
     let anyVitalHit = false;
     let hitRegistered = false;
 
@@ -1329,30 +2471,43 @@ export class WildernessSimulation {
     this._dirRight.set(1, 0, 0).applyEuler(this.camera.rotation);
     this._dirUp.set(0, 1, 0).applyEuler(this.camera.rotation);
 
-    // Pre-cull hit meshes by distance & wide view cone for fast raycasting
+    // Pre-cull hit meshes by distance & wide view cone for fast raycasting (wider cone for flying birds)
     const hitMeshesAll: { obj: THREE.Object3D; animal: AnimalInstance; zone: AnatomicalZone }[] = [];
+    const candidateObjs: THREE.Object3D[] = [];
     for (const a of this.animals) {
       if (a.health <= 0) continue;
       this._v2.copy(a.pos).sub(this.camera.position);
       const distSq = this._v2.lengthSq();
       if (distSq > maxRange * maxRange) continue;
       const invLen = 1 / (Math.sqrt(distSq) || 1);
-      if (this._v2.dot(this._dirFwd) * invLen < 0.88) continue;
+      const minDot = a.spec.category === 'bird' ? 0.80 : 0.88;
+      if (this._v2.dot(this._dirFwd) * invLen < minDot) continue;
       for (const hm of a.rig.hitMeshes) {
         hitMeshesAll.push({ obj: hm.mesh, animal: a, zone: hm.zone });
+        candidateObjs.push(hm.mesh);
       }
     }
-    const candidateObjs = hitMeshesAll.map((h) => h.obj);
 
+    let rangeHitResult: { hit: boolean; label: string; bullseye: boolean; isClay: boolean } | null = null;
     for (let p = 0; p < pellets; p++) {
+      // True uniform circular disc spread for natural shotgun patterns
+      const rad = pellets > 1 ? Math.sqrt(Math.random()) * spreadRad : Math.random() * spreadRad;
+      const ang = Math.random() * Math.PI * 2;
       const dir = this._v3
         .copy(this._dirFwd)
-        .addScaledVector(this._dirRight, (Math.random() - 0.5) * 2 * spreadRad)
-        .addScaledVector(this._dirUp, (Math.random() - 0.5) * 2 * spreadRad)
+        .addScaledVector(this._dirRight, Math.cos(ang) * rad)
+        .addScaledVector(this._dirUp, Math.sin(ang) * rad)
         .normalize();
 
       this._raycaster.set(this.camera.position, dir);
       this._raycaster.far = maxRange;
+
+      if (this.inTrainingRange) {
+        const rHit = this.trainingRange.handleShotRay(this._raycaster, pellets > 1);
+        if (rHit && (!rangeHitResult || rHit.bullseye || rHit.isClay)) {
+          rangeHitResult = rHit;
+        }
+      }
 
       const intersects = candidateObjs.length > 0 ? this._raycaster.intersectObjects(candidateObjs, false) : [];
       if (intersects.length > 0) {
@@ -1377,7 +2532,8 @@ export class WildernessSimulation {
         if (isVital) anyVitalHit = true;
 
         const basePerPellet = (item.baseDamage || 110) / Math.max(1, pellets * 0.55);
-        const rangeFalloff = Math.max(0.2, 1 - distM / ((item.effectiveRange || 220) * 1.45));
+        const minFalloff = a.spec.category === 'bird' ? 0.62 : 0.2;
+        const rangeFalloff = Math.max(minFalloff, 1 - distM / ((item.effectiveRange || 220) * 1.45));
         const classRatio = (ammo?.ammoClass?.[1] || 2) >= a.spec.classLevel ? 1.0 : 0.6;
         const dmg = basePerPellet * zoneMult[meta.zone] * rangeFalloff * classRatio;
 
@@ -1457,7 +2613,9 @@ export class WildernessSimulation {
 
     this.callbacks.onTimeTick(this.savedState.timeOfDayMinutes, 0, true, anyVitalHit);
 
-    if (hitRegistered) {
+    if (rangeHitResult) {
+      this.callbacks.onNotify(rangeHitResult.label, rangeHitResult.bullseye ? 'success' : 'info');
+    } else if (hitRegistered) {
       this.callbacks.onNotify(
         anyVitalHit ? 'Vital organ hit — heavy blood trail! Follow sign with TAB.' : 'Wounded hit — follow blood trail!',
         anyVitalHit ? 'success' : 'info'
@@ -1608,8 +2766,48 @@ export class WildernessSimulation {
     return `${hh}:${mm}`;
   }
 
+  private pollGamepad(dt: number) {
+    if (!this.savedState.settings.gamepadSupport) return;
+    const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const gp = gamepads[0];
+    if (!gp || !gp.connected) return;
+
+    const moveX = gp.axes[0] || 0;
+    const moveZ = gp.axes[1] || 0;
+    const deadzone = 0.15;
+
+    if (Math.abs(moveX) > deadzone || Math.abs(moveZ) > deadzone) {
+      const fwd = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+      const right = new THREE.Vector3(Math.sin(this.yaw + Math.PI / 2), 0, Math.cos(this.yaw + Math.PI / 2));
+      const speed = this.isSprinting ? 6.2 : this.isCrouching ? 2.1 : 4.3;
+      this.playerPos.addScaledVector(fwd, -moveZ * speed * dt);
+      this.playerPos.addScaledVector(right, moveX * speed * dt);
+    }
+
+    const lookX = gp.axes[2] || 0;
+    const lookY = gp.axes[3] || 0;
+    if (Math.abs(lookX) > deadzone || Math.abs(lookY) > deadzone) {
+      const sens = 1.8 * (this.savedState.settings.mouseSensitivity || 1.0);
+      this.yaw -= lookX * sens * dt;
+      this.pitch = Math.max(-1.4, Math.min(1.4, this.pitch - lookY * sens * dt));
+    }
+
+    if (gp.buttons[0]?.pressed && this.playerPos.y <= groundHeightAt(this.playerPos.x, this.playerPos.z) + 0.1) {
+      this.playerVel.y = 6.2;
+    }
+    if (gp.buttons[2]?.pressed) {
+      this.triggerManualReload();
+    }
+    if (gp.buttons[7]?.pressed) {
+      this.usePrimaryAction();
+    }
+    this.isAiming = gp.buttons[6]?.pressed || false;
+  }
+
   private updatePlayer(dt: number) {
     if (this.uiBlocked) return;
+
+    this.pollGamepad(dt);
 
     this.shotCooldown = Math.max(0, this.shotCooldown - dt);
     this.reloadLockTimer = Math.max(0, this.reloadLockTimer - dt);
@@ -1623,11 +2821,13 @@ export class WildernessSimulation {
       if (pitchInput !== 0) this.pitch = THREE.MathUtils.clamp(this.pitch + pitchInput * 1.4 * dt, -1.42, 1.42);
     }
 
-    const forwardInput = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
-    const strafeInput = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+    const kbForward = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+    const kbStrafe = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+    const forwardInput = kbForward !== 0 ? kbForward : this.touchMoveY;
+    const strafeInput = kbStrafe !== 0 ? kbStrafe : this.touchMoveX;
     const wantsSprint =
-      (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
-      forwardInput > 0 &&
+      (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint) &&
+      forwardInput > 0.25 &&
       !this.isCrouching &&
       !this.isAiming;
 
@@ -1655,19 +2855,19 @@ export class WildernessSimulation {
     const cosY = Math.cos(this.yaw);
 
     this._v1.set(0, 0, 0);
-    if (forwardInput !== 0 || strafeInput !== 0) {
+    if (Math.abs(forwardInput) > 0.04 || Math.abs(strafeInput) > 0.04) {
+      const mag = Math.min(1, Math.hypot(forwardInput, strafeInput));
       this._v1.x = -sinY * forwardInput + cosY * strafeInput;
       this._v1.z = -cosY * forwardInput - sinY * strafeInput;
-      this._v1.normalize().multiplyScalar(moveSpeed);
-      this.swayPhase += dt * (this.isSprinting ? 7.4 : this.isCrouching ? 4.8 : 7.0);
+      this._v1.normalize().multiplyScalar(moveSpeed * mag);
+      this.swayPhase += dt * (this.isSprinting ? 7.4 : this.isCrouching ? 4.8 : 7.0) * mag;
     }
 
     const nextX = this.playerPos.x + this._v1.x * dt;
     const nextZ = this.playerPos.z + this._v1.z * dt;
 
-    // Bridge & floor detection (computed before horizontal depth check so bridges cross rivers cleanly)
-    const bridgeZ = 128 + Math.sin(-25 * 0.014) * 38 + Math.cos(-25 * 0.007) * 22;
-    const isOnBridgeAt = (x: number, z: number) => Math.abs(x + 25) < 2.6 && Math.abs(z - bridgeZ) < 13.5;
+    // Bridge & floor detection (uses shared arched bridge math so visuals & collision match exactly)
+    const isOnBridgeAt = (x: number, z: number) => getBridgeDeckYAt(x, z) !== null;
 
     // Collisions with Lodge walls, regional Outposts, trees, water depth limit (0.85m), and world boundary
     let blockedX = false;
@@ -1693,33 +2893,67 @@ export class WildernessSimulation {
       }
     }
 
-    for (const tree of this.world.treeObstacles) {
-      if (Math.hypot(nextX - tree.x, this.playerPos.z - tree.z) < tree.radius + pr) blockedX = true;
-      if (Math.hypot(this.playerPos.x - tree.x, nextZ - tree.z) < tree.radius + pr) blockedZ = true;
+    if (this.inTrainingRange) {
+      for (const c of this.trainingRange.colliders) {
+        if (nextX + pr > c.minX && nextX - pr < c.maxX && this.playerPos.z + pr > c.minZ && this.playerPos.z - pr < c.maxZ) {
+          blockedX = true;
+        }
+        if (this.playerPos.x + pr > c.minX && this.playerPos.x - pr < c.maxX && nextZ + pr > c.minZ && nextZ - pr < c.maxZ) {
+          blockedZ = true;
+        }
+      }
     }
 
-    // Walkable shallow water up to 0.85m depth (prevent wading into deep lake/river center)
+    // O(1) spatial hash grid lookup for nearby trees (avoids ~4,500 checks/frame)
+    const pCellX = Math.floor(this.playerPos.x / this.treeCellSize);
+    const pCellZ = Math.floor(this.playerPos.z / this.treeCellSize);
+    for (let dxC = -1; dxC <= 1; dxC++) {
+      for (let dzC = -1; dzC <= 1; dzC++) {
+        const key = ((pCellX + dxC + 512) << 12) | (pCellZ + dzC + 512);
+        const bucket = this.treeGrid.get(key);
+        if (!bucket) continue;
+        for (let t = 0; t < bucket.length; t++) {
+          const tree = bucket[t];
+          if (Math.hypot(nextX - tree.x, this.playerPos.z - tree.z) < tree.radius + pr) blockedX = true;
+          if (Math.hypot(this.playerPos.x - tree.x, nextZ - tree.z) < tree.radius + pr) blockedZ = true;
+        }
+      }
+    }
+
+    const trainingFloorAt = (fx: number, fz: number): number | null => {
+      if (!isTrainingRangeArea(fx, fz)) return null;
+      for (const rf of this.trainingRange.floors) {
+        if (fx >= rf.minX && fx <= rf.maxX && fz >= rf.minZ && fz <= rf.maxZ) return rf.y;
+      }
+      return null;
+    };
+
+    // Walkable shallow water up to 0.85m depth — only inside real visible water basins
     const WADE_MAX_DEPTH = 0.85;
     const curFloor = groundHeightAt(this.playerPos.x, this.playerPos.z);
-    if (!isOnBridgeAt(nextX, this.playerPos.z)) {
-      const hx = groundHeightAt(nextX, this.playerPos.z);
-      if (hx < WATER_LEVEL - WADE_MAX_DEPTH && hx < curFloor) {
-        blockedX = true;
-        this.waterDepthWarn = true;
+    if (!isOnBridgeAt(nextX, this.playerPos.z) && trainingFloorAt(nextX, this.playerPos.z) === null) {
+      if (isWaterAt(nextX, this.playerPos.z)) {
+        const hx = groundHeightAt(nextX, this.playerPos.z);
+        if (hx < WATER_LEVEL - WADE_MAX_DEPTH && hx < curFloor) {
+          blockedX = true;
+          this.waterDepthWarn = true;
+        }
       }
     }
-    if (!isOnBridgeAt(this.playerPos.x, nextZ)) {
-      const hz = groundHeightAt(this.playerPos.x, nextZ);
-      if (hz < WATER_LEVEL - WADE_MAX_DEPTH && hz < curFloor) {
-        blockedZ = true;
-        this.waterDepthWarn = true;
+    if (!isOnBridgeAt(this.playerPos.x, nextZ) && trainingFloorAt(this.playerPos.x, nextZ) === null) {
+      if (isWaterAt(this.playerPos.x, nextZ)) {
+        const hz = groundHeightAt(this.playerPos.x, nextZ);
+        if (hz < WATER_LEVEL - WADE_MAX_DEPTH && hz < curFloor) {
+          blockedZ = true;
+          this.waterDepthWarn = true;
+        }
       }
     }
 
-    if (!blockedX && Math.hypot(nextX, this.playerPos.z) < PLAYABLE_RADIUS) {
+    if (!blockedX && (Math.hypot(nextX, this.playerPos.z) < PLAYABLE_RADIUS || isTrainingRangeArea(nextX, this.playerPos.z))) {
       this.playerPos.x = nextX;
     }
-    if (!blockedZ && Math.hypot(this.playerPos.x, nextZ) < PLAYABLE_RADIUS) {
+    if (!blockedZ && (Math.hypot(this.playerPos.x, nextZ) < PLAYABLE_RADIUS || isTrainingRangeArea(this.playerPos.x, nextZ))) {
       this.playerPos.z = nextZ;
     }
 
@@ -1735,9 +2969,10 @@ export class WildernessSimulation {
     this.playerVel.y -= 17.5 * dt;
     this.playerPos.y += this.playerVel.y * dt;
 
-    // Bridge height check over Mossbrook River & Outpost timber platforms (true terrain floor allows shallow wading)
-    const onBridge = isOnBridgeAt(this.playerPos.x, this.playerPos.z);
+    // Bridge height check over Mossbrook River & Outpost/Range timber platforms (true terrain floor allows shallow wading)
+    const bridgeDeckY = getBridgeDeckYAt(this.playerPos.x, this.playerPos.z);
     const lodgeFloor = this.lodge.getFloorHeight(this.playerPos.x, this.playerPos.z);
+    const rangeFloor = trainingFloorAt(this.playerPos.x, this.playerPos.z);
     let outpostFloor: number | null = null;
     for (const opf of this.world.outpostFloors) {
       if (
@@ -1753,10 +2988,12 @@ export class WildernessSimulation {
     const groundY =
       lodgeFloor !== null
         ? lodgeFloor
+        : rangeFloor !== null
+        ? rangeFloor
         : outpostFloor !== null
         ? outpostFloor
-        : onBridge
-        ? WATER_LEVEL + 1.32
+        : bridgeDeckY !== null
+        ? bridgeDeckY
         : groundHeightAt(this.playerPos.x, this.playerPos.z);
 
     const eyeH = this.isCrouching ? 1.05 : 1.68;
@@ -1793,8 +3030,11 @@ export class WildernessSimulation {
     this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
 
     const baseFov = this.savedState.settings.fov;
+    const activeWep = this.getActiveItem();
     const targetFov = this.isAiming
-      ? this.getActiveItem()?.caliber === '12 Gauge'
+      ? activeWep?.fireMode === 'bow'
+        ? baseFov * 0.78
+        : activeWep?.caliber === '12 Gauge'
         ? baseFov * 0.72
         : baseFov / Math.max(1.5, this.aimZoom * 0.62)
       : this.isSprinting
@@ -1844,8 +3084,11 @@ export class WildernessSimulation {
       this.savedState.settings.quality !== 'low';
     this._dirFwd.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
 
-    // Advance cohesive V-formation sky flocks along scenic routes across trails, meadows & lakes
+    // Advance cohesive V-formation sky flocks slowly overhead unless spooked by a gunshot
     for (const fl of this.skyFlocks) {
+      if (fl.spookTimer > 0) fl.spookTimer = Math.max(0, fl.spookTimer - dt);
+      fl.speed = fl.spookTimer > 0 ? fl.panicSpeed : fl.calmSpeed;
+
       const fdx = fl.target.x - fl.pos.x;
       const fdz = fl.target.z - fl.pos.z;
       const fdist = Math.hypot(fdx, fdz);
@@ -1853,19 +3096,24 @@ export class WildernessSimulation {
         const nextWaypoints = [
           { x: 0, z: -25 },
           { x: 145, z: -135 },
+          { x: 168, z: -142 },
+          { x: 192, z: -162 },
           { x: -75, z: -65 },
           { x: 65, z: 58 },
           { x: -125, z: 105 },
           { x: 25, z: -260 },
-          { x: -160, z: -115 },
+          { x: 585, z: -140 },
+          { x: -530, z: 520 },
+          { x: -620, z: -470 },
+          { x: 495, z: -490 },
         ];
         const pick = nextWaypoints[Math.floor(Math.random() * nextWaypoints.length)];
         fl.target.set(
-          pick.x + (Math.random() - 0.5) * 35,
+          pick.x + (Math.random() - 0.5) * 40,
           0,
-          pick.z + (Math.random() - 0.5) * 35
+          pick.z + (Math.random() - 0.5) * 40
         );
-        fl.altitude = 11.5 + Math.random() * 7.5;
+        fl.altitude = 10.5 + Math.random() * 6.0;
       } else {
         const desiredH = Math.atan2(fdx, fdz);
         let diff = desiredH - fl.headingRad;
@@ -1912,7 +3160,7 @@ export class WildernessSimulation {
 
         const dDead = a.pos.distanceTo(this.playerPos);
         a.rig.root.visible = dDead < drawLimit;
-        a.rig.setCastShadow(shadowsEnabled && dDead < 46);
+        a.rig.setCastShadow(shadowsEnabled && dDead < 32);
         continue;
       }
 
@@ -1957,9 +3205,11 @@ export class WildernessSimulation {
       a.stateTimer -= dt;
 
       // Cohesive sky flock members fly tightly in V formation around their shared leader
+      let activeFlockSpeed = 0;
       if (a.skyPatrol && a.flockId) {
-        const fl = this.skyFlocks.find((f) => f.id === a.flockId);
+        const fl = this.skyFlockMap.get(a.flockId);
         if (fl) {
+          activeFlockSpeed = fl.speed;
           const slot = a.flockSlot || 0;
           const rank = Math.ceil(slot / 2);
           const sideSign = slot % 2 === 1 ? -1 : 1;
@@ -1986,7 +3236,8 @@ export class WildernessSimulation {
           (this.weather.condition === 'fog' ? 0.55 : this.weather.condition === 'storm' ? 0.6 : 1.0) *
           (this.isCrouching ? 0.62 : 1.0);
         const noiseRange = this.isSprinting ? 78 : this.isCrouching ? 16 : 36;
-        const moveNoise = this.keys.size > 0 && distToPlayer < noiseRange;
+        const isMovingNow = this.keys.size > 0 || Math.hypot(this.touchMoveX, this.touchMoveY) > 0.12;
+        const moveNoise = isMovingNow && distToPlayer < noiseRange;
 
         // Check if animal is DOWNWIND of player (wind blows FROM player TOWARD animal)
         const toAnimalX = (a.pos.x - this.playerPos.x) / Math.max(1, distToPlayer);
@@ -2076,7 +3327,13 @@ export class WildernessSimulation {
       if (a.behavior === 'walk' || a.behavior === 'investigate') speed = a.spec.walkSpeed;
       else if (a.behavior === 'swim') speed = a.spec.swimSpeed || 2.0;
       else if (a.behavior === 'flee' || a.behavior === 'run') speed = a.spec.runSpeed * (a.health < 50 ? 0.65 : 1);
-      else if (a.behavior === 'fly') speed = a.spec.flySpeed || 15;
+      else if (a.behavior === 'fly') {
+        speed = a.skyPatrol
+          ? (activeFlockSpeed || 1.45)
+          : a.alertState === 'spooked'
+          ? Math.min(5.2, a.spec.flySpeed || 5.0)
+          : 1.85;
+      }
 
       if (speed > 0) {
         const dx = a.targetPos.x - a.pos.x;
@@ -2119,7 +3376,8 @@ export class WildernessSimulation {
             }
           }
 
-          const moveStep = a.skyPatrol ? Math.min(distT, (speed + 2.5) * dt) : speed * dt;
+          const flockFollowPad = speed > 6 ? 1.25 : 0.45;
+          const moveStep = a.skyPatrol ? Math.min(distT, (speed + flockFollowPad) * dt) : speed * dt;
           const nx = a.pos.x + Math.sin(a.headingRad) * moveStep;
           const nz = a.pos.z + Math.cos(a.headingRad) * moveStep;
 
@@ -2177,15 +3435,15 @@ export class WildernessSimulation {
         Math.max(1, distToPlayer);
       const isVisibleToCam = distToPlayer < drawLimit && (distToPlayer < 45 || dirDot > -0.35);
       a.rig.root.visible = isVisibleToCam;
-      a.rig.setCastShadow(shadowsEnabled && isVisibleToCam && distToPlayer < 52);
+      a.rig.setCastShadow(shadowsEnabled && isVisibleToCam && distToPlayer < 36);
 
       a.shadowPlane.position.set(a.pos.x, gy + 0.04, a.pos.z);
-      a.shadowPlane.visible = isVisibleToCam && a.flyAltitude < 8 && distToPlayer < 110;
+      a.shadowPlane.visible = isVisibleToCam && a.flyAltitude < 8 && distToPlayer < 95;
 
       // Distance-based skeletal animation LOD for higher FPS without sacrificing foreground fluidity
       if (!isVisibleToCam) continue;
-      const isFar = distToPlayer > 95 && a.behavior !== 'fly' && a.hits.length === 0 && a.alertState === 'calm';
-      const isVeryFar = distToPlayer > 165;
+      const isFar = distToPlayer > 38 && a.hits.length === 0 && a.alertState === 'calm';
+      const isVeryFar = distToPlayer > 78;
       const shouldAnimate =
         !isFar || (isVeryFar ? (this._frameTick + idx) % 4 === 0 : (this._frameTick + idx) % 2 === 0);
 
@@ -2306,6 +3564,70 @@ export class WildernessSimulation {
           };
         }
       }
+      if (this.inTrainingRange) {
+        for (const t of this.trainingRange.interactTargets) {
+          const d = t.position.distanceTo(this.playerPos);
+          if (d < bestDist) {
+            bestDist = d;
+            this.currentInteractPrompt = `[E] ${t.label}`;
+            this.currentInteractAction = () => {
+              if (t.type === 'clay_launch') {
+                this.trainingRange.launchClay(false);
+                this.callbacks.onNotify('Clay Pigeon Launched!', 'info');
+              } else if (t.type === 'clay_double') {
+                this.trainingRange.launchClay(true);
+                this.callbacks.onNotify('Double Skeet Pair Launched!', 'info');
+              } else if (t.type === 'clay_auto') {
+                const autoOn = this.trainingRange.toggleAutoTrap();
+                this.callbacks.onNotify(autoOn ? 'Auto-Trap Skeet Enabled' : 'Auto-Trap Skeet Disabled', 'info');
+              } else if (t.type === 'shop') {
+                this.callbacks.onOpenShop();
+              }
+            };
+          }
+        }
+      }
+
+      // 3b. Drivable ATV & Boats interaction
+      if (this.activeVehicle) {
+        const vehLabel =
+          this.activeVehicle.kind === 'atv'
+            ? this.atvEntry?.variant === 'pro' ? 'Expedition 4x4 ATV' : 'Ranger 4x4 ATV'
+            : this.boatEntries[this.activeVehicle.index]?.label || 'Boat';
+        this.currentInteractPrompt = `[E] Exit ${vehLabel}`;
+        this.currentInteractAction = () => this.exitActiveVehicle();
+      } else {
+        if (this.atvEntry) {
+          const dAtv = this.atvEntry.pos.distanceTo(this.playerPos);
+          if (dAtv < 3.9 && dAtv < bestDist + 0.7) {
+            bestDist = dAtv;
+            this.currentInteractPrompt = `[E] Ride ${this.atvEntry.variant === 'pro' ? 'Expedition 4x4 ATV' : 'Ranger 4x4 ATV'}`;
+            this.currentInteractAction = () => {
+              this.activeVehicle = { kind: 'atv', index: 0 };
+              this.isAiming = false;
+              this.isCrouching = false;
+              this.weaponRig.setAiming(false);
+              this.callbacks.onNotify('Driving ATV — W/S Throttle · A/D Steer · Space Brake · E Exit', 'info');
+            };
+          }
+        }
+        for (let bi = 0; bi < this.boatEntries.length; bi++) {
+          const b = this.boatEntries[bi];
+          const dBoat = b.pos.distanceTo(this.playerPos);
+          if (dBoat < 4.5 && dBoat < bestDist + 1.1) {
+            bestDist = dBoat;
+            this.currentInteractPrompt = `[E] Board ${b.label}`;
+            this.currentInteractAction = () => {
+              this.activeVehicle = { kind: 'boat', index: bi };
+              this.isCrouching = false;
+              this.isAiming = false;
+              this.weaponRig.setAiming(false);
+              this.syncEquippedVisual();
+              this.callbacks.onNotify(`Sailing ${b.label} — W/S Throttle · Shift Boost · A/D Steer · Callers/Binoculars/Phone Only · E Exit`, 'info');
+            };
+          }
+        }
+      }
     }
 
     // 4. Water depth boundary prompt when no higher-priority prompt is active
@@ -2376,12 +3698,16 @@ export class WildernessSimulation {
           const mDt = this._menuRenderAccum;
           this._menuRenderAccum = 0;
           this.lodge.update(this.world.timeUniform.value);
+          const lookX = -Math.sin(this.yaw);
+          const lookZ = -Math.cos(this.yaw);
           this.world.updateEnvironment(
             this.savedState.timeOfDayMinutes,
             this.weather,
             mDt,
             this.playerPos,
-            this.lightningFlash
+            this.lightningFlash,
+            lookX,
+            lookZ
           );
           this.renderer.render(this.world.scene, this.camera);
         }
@@ -2418,8 +3744,24 @@ export class WildernessSimulation {
         this.distSinceLastSave = 0;
       }
 
-      this.updatePlayer(dt);
+      if (!this.activeVehicle) {
+        this.updatePlayer(dt);
+      } else {
+        this.pollGamepad(dt);
+        this.shotCooldown = Math.max(0, this.shotCooldown - dt);
+        this.reloadLockTimer = Math.max(0, this.reloadLockTimer - dt);
+      }
+      this.updateVehicles(dt);
+      this.syncTrainingRangeState();
+      if (this._frameTick % 12 === 0) {
+        const tdx = this.playerPos.x - 590;
+        const tdz = this.playerPos.z - 700;
+        const tMax = Math.max(300, this.savedState.settings.drawDistance + 170);
+        this.trainingRange.setVisible(tdx * tdx + tdz * tdz < tMax * tMax);
+      }
+      this.trainingRange.update(dt, this.inTrainingRange);
       this.updateAnimals(dt);
+      this.updateRemoteAvatars(dt);
       this.updateInteractionsAndTracking();
 
       const insideLodge = this.lodge.isInsideLodge(this.playerPos.x, this.playerPos.z);
@@ -2427,25 +3769,81 @@ export class WildernessSimulation {
       const isNight = hour < 5.5 || hour > 20.5;
       audioEngine.updateAmbience(this.weather.windSpeedMs, this.weather.condition, isNight, insideLodge);
 
+      const lookX = -Math.sin(this.yaw);
+      const lookZ = -Math.cos(this.yaw);
       this.lodge.update(this.world.timeUniform.value);
       this.world.updateEnvironment(
         this.savedState.timeOfDayMinutes,
         this.weather,
         dt,
         this.playerPos,
-        this.lightningFlash
+        this.lightningFlash,
+        lookX,
+        lookZ
       );
 
-      // Emit HUD snapshot at 15Hz so React UI stays crisp without extra re-render overhead
+      // Emit HUD snapshot & Co-Op player sync at ~15Hz
       this._hudTimer += dt;
       if (this._hudTimer >= 0.065) {
         this._hudTimer = 0;
         this.emitHudSnapshot(insideLodge);
+        this.callbacks.onEmitPlayerState?.({
+          x: this.playerPos.x,
+          y: this.playerPos.y,
+          z: this.playerPos.z,
+          yaw: this.yaw,
+          pitch: this.pitch,
+          crouching: this.isCrouching,
+          aiming: this.isAiming,
+          grounded: this.isGrounded,
+          reloading: this.reloadLockTimer > 0,
+          moveSpeed: Math.hypot(this.playerVel.x, this.playerVel.z),
+          equippedTool: this.currentVisualMode,
+          hatId: this.savedState.equippedHat,
+          jacketId: this.savedState.equippedJacket,
+          trousersId: this.savedState.equippedTrousers,
+          bootsId: this.savedState.equippedBoots,
+          glovesId: this.savedState.equippedGloves,
+          backpackId: this.savedState.equippedBackpack,
+          headShape: this.savedState.avatarHeadShape || 'round',
+          skinTone: this.savedState.avatarSkinTone || '#d8a67d',
+        });
       }
 
-      // Smart shadow cadence: update directional shadow map every 2nd active frame for big Ultra FPS boost
-      if (this.renderer.shadowMap.enabled && this._shadowFrameCount++ % 2 === 0) {
-        this.renderer.shadowMap.needsUpdate = true;
+      // Steady dynamic resolution scaling with cooldown avoids repeated WebGL backbuffer realloc stutters
+      if (!this.isSoftwareGl) {
+        const frameMs = dt * 1000;
+        this._avgFrameMs = this._avgFrameMs * 0.94 + frameMs * 0.06;
+        this._dprCooldown = Math.max(0, this._dprCooldown - dt);
+        if (this._dprCooldown <= 0) {
+          let nextScale = this._dynResScale;
+          if (this._avgFrameMs > 28 && this._dynResScale > 0.78) {
+            nextScale = Math.max(0.78, this._dynResScale - 0.08);
+          } else if (this._avgFrameMs < 12 && this._dynResScale < 1.0) {
+            nextScale = Math.min(1.0, this._dynResScale + 0.05);
+          }
+          if (nextScale !== this._dynResScale) {
+            this._dynResScale = nextScale;
+            const baseDpr = Math.min(window.devicePixelRatio || 1, this.deviceProfile.maxDpr);
+            const targetDpr = Math.max(0.75, baseDpr * this._dynResScale);
+            if (Math.abs(targetDpr - this._lastAppliedDpr) > 0.05) {
+              this._lastAppliedDpr = targetDpr;
+              this.renderer.setPixelRatio(targetDpr);
+              this._dprCooldown = 4.0;
+            }
+          }
+        }
+      }
+
+      // Dirty-aware shadow cadence: update every 6th active frame or when player moves > 3m
+      if (this.renderer.shadowMap.enabled) {
+        const dxS = this.playerPos.x - this._lastShadowX;
+        const dzS = this.playerPos.z - this._lastShadowZ;
+        if (dxS * dxS + dzS * dzS > 9.0 || this._shadowFrameCount++ % 6 === 0) {
+          this._lastShadowX = this.playerPos.x;
+          this._lastShadowZ = this.playerPos.z;
+          this.renderer.shadowMap.needsUpdate = true;
+        }
       }
 
       this.renderer.render(this.world.scene, this.camera);
@@ -2470,12 +3868,11 @@ export class WildernessSimulation {
     if (item) {
       if (item.category === 'weapon') {
         const isShotgun = item.caliber === '12 Gauge';
-        activeToolType = isShotgun ? 'shotgun' : 'rifle';
+        const isBow = item.fireMode === 'bow';
+        activeToolType = isBow ? 'bow' : isShotgun ? 'shotgun' : 'rifle';
         magSize = item.magSize || 4;
         ammoInMag = this.magCounts[item.id] ?? magSize;
-        const ammoId = isShotgun
-          ? this.savedState.equippedShotgunAmmoId
-          : this.savedState.equippedRifleAmmoId;
+        const ammoId = this.getAmmoIdForWeapon(item);
         reserveAmmo = this.getInventoryQty(ammoId);
         ammoName = ITEM_MAP[ammoId]?.name || '';
       } else if (item.id === 'equip_binoculars') {
@@ -2497,7 +3894,11 @@ export class WildernessSimulation {
       isCrouching: this.isCrouching,
       isSprinting: this.isSprinting,
       isAiming: this.isAiming,
-      isScopeReady: this.isAiming && this.weaponRig.getAdsBlend() > 0.22 && this.reloadLockTimer <= 0,
+      isScopeReady:
+        this.isAiming &&
+        this.weaponRig.getAdsBlend() > 0.22 &&
+        this.reloadLockTimer <= 0 &&
+        activeToolType !== 'bow',
       isReloading: this.reloadLockTimer > 0,
       aimZoom: this.aimZoom,
       activeToolType,
@@ -2511,6 +3912,8 @@ export class WildernessSimulation {
       headingDeg,
       regionName: region,
       insideLodge,
+      inTrainingRange: this.inTrainingRange,
+      trainingStats: this.inTrainingRange ? this.trainingRange.getStats() : null,
       trackingActive: this.trackingActive,
       scentMaskedTimer: this.scentMaskedTimer,
       staminaBoostTimer: this.staminaBoostTimer,
@@ -2518,7 +3921,43 @@ export class WildernessSimulation {
       inspectedTrack: this.currentInspectedTrack,
       spottedAnimalInfo: this.currentSpottedInfo,
       pointerLocked: this.pointerLocked,
+      activeVehicle: this.activeVehicle
+        ? this.activeVehicle.kind === 'atv' && this.atvEntry
+          ? {
+              kind: 'atv',
+              label: this.atvEntry.variant === 'pro' ? 'Expedition ATV' : 'Ranger ATV',
+              speedKmh: Math.round(Math.abs(this.atvEntry.speed) * 3.6),
+            }
+          : this.activeVehicle.kind === 'boat' && this.boatEntries[this.activeVehicle.index]
+          ? {
+              kind: 'boat',
+              label: this.boatEntries[this.activeVehicle.index].label,
+              speedKmh: Math.round(Math.abs(this.boatEntries[this.activeVehicle.index].speed) * 3.6),
+            }
+          : null
+        : null,
+      hasAtv: this.getPreferredAtvVariant() !== null,
     });
+  }
+
+  private syncTrainingRangeState() {
+    const nowOnRange = isTrainingRangeArea(this.playerPos.x, this.playerPos.z);
+    if (nowOnRange && !this.inTrainingRange) {
+      this.inTrainingRange = true;
+      this.savedMagCountsSnapshot = { ...this.magCounts };
+      this.callbacks.onNotify(
+        'Pinecrest Training Island — Unlimited range ammo active (press G to launch clay)',
+        'info'
+      );
+    } else if (!nowOnRange && this.inTrainingRange) {
+      this.inTrainingRange = false;
+      if (this.savedMagCountsSnapshot) {
+        for (const [k, v] of Object.entries(this.savedMagCountsSnapshot)) {
+          this.magCounts[k] = v;
+        }
+        this.savedMagCountsSnapshot = null;
+      }
+    }
   }
 
   public fastTravelTo(outpostId: string): boolean {
@@ -2534,6 +3973,7 @@ export class WildernessSimulation {
     this.lastFootstepPos.copy(this.playerPos);
     this.camera.position.copy(this.playerPos);
     this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+    this.syncTrainingRangeState();
     if (!this.savedState.discoveredRegions.includes(op.regionId)) {
       this.callbacks.onMissionEvent({ type: 'discover_region', regionId: op.regionId });
     }
@@ -2553,6 +3993,7 @@ export class WildernessSimulation {
 
   public dispose() {
     this.disposed = true;
+    audioEngine.stopVehicleAudio();
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     window.removeEventListener('resize', this.onResize);
@@ -2564,8 +4005,24 @@ export class WildernessSimulation {
     window.removeEventListener('mousemove', this.onMouseMove);
     window.removeEventListener('wheel', this.onWheel);
     this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenu);
+    for (const entry of this.remoteAvatars.values()) {
+      this.disposeAvatarEntry(entry);
+    }
+    this.remoteAvatars.clear();
+    for (const tr of this.remoteTracers) {
+      this.world.scene.remove(tr.mesh);
+      tr.mesh.geometry.dispose();
+      (tr.mesh.material as THREE.Material).dispose();
+    }
+    this.remoteTracers = [];
+    this.trainingRange.dispose();
     this.world.dispose();
     this.textures.dispose();
+    this.sharedUnitPlaneGeo.dispose();
+    this.sharedAnimalShadowMat?.dispose();
+    if (this.sharedTrackMats) {
+      Object.values(this.sharedTrackMats).forEach((m) => m.dispose());
+    }
     this.trackingRingGeo.dispose();
     this.trackingRingMats.blood.dispose();
     this.trackingRingMats.inspected.dispose();
