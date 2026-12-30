@@ -347,9 +347,7 @@ export function buildHuntingLodge(
   porchLanternBulb.position.set(0, 2.86, 11.0);
   const porchLanternCap = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.14, 8), ironMat);
   porchLanternCap.position.set(0, 2.98, 11.0);
-  const porchLight = new THREE.PointLight(0xffbe66, 1.35, 16, 1.6);
-  porchLight.position.set(0, 2.75, 11.15);
-  group.add(porchLanternChain, porchLanternBulb, porchLanternCap, porchLight);
+  group.add(porchLanternChain, porchLanternBulb, porchLanternCap);
 
   // Porch Balustrade Railings flanking the center stairs
   [-3.6, 3.6].forEach((rx) => {
@@ -524,9 +522,6 @@ export function buildHuntingLodge(
       bulb.position.set(Math.cos(a) * 0.85, 0.11, Math.sin(a) * 0.85);
       ch.add(spoke, bulb);
     }
-    const pLight = new THREE.PointLight(0xffcc82, lightIntensity, 24, 1.45);
-    pLight.position.y = -0.15;
-    ch.add(pLight);
     group.add(ch);
   };
   buildChandelier(0, 5.15, 0, 1.65);

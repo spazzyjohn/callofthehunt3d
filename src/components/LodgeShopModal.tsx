@@ -6,6 +6,7 @@ import { ItemPreview3D } from './ItemPreview3D';
 
 interface LodgeShopModalProps {
   gameState: SavedGameState;
+  initialCategory?: 'all' | EquipmentCategory;
   onClose: () => void;
   onBuyItem: (itemId: string) => void;
 }
@@ -24,10 +25,14 @@ const SHOP_CATS: { key: 'all' | EquipmentCategory; label: string }[] = [
 
 export const LodgeShopModal: React.FC<LodgeShopModalProps> = ({
   gameState,
+  initialCategory = 'all',
   onClose,
   onBuyItem,
 }) => {
-  const [cat, setCat] = useState<'all' | EquipmentCategory>('all');
+  const [cat, setCat] = useState<'all' | EquipmentCategory>(initialCategory);
+  useEffect(() => {
+    setCat(initialCategory);
+  }, [initialCategory]);
   const items = useMemo(
     () => GAME_ITEMS.filter((it) => it.price > 0 && (cat === 'all' || it.category === cat)),
     [cat]
@@ -57,9 +62,13 @@ export const LodgeShopModal: React.FC<LodgeShopModalProps> = ({
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3 sm:py-4 border-b border-white/10 bg-[#0d120e]">
           <div>
-            <h2 className="font-display text-xl sm:text-2xl tracking-wide text-white">Silverpine Outfitter</h2>
+            <h2 className="font-display text-xl sm:text-2xl tracking-wide text-white">
+              {cat === 'vehicle' ? 'Mossbrook Marine & Motors' : 'Silverpine Outfitter'}
+            </h2>
             <p className="text-[11px] sm:text-xs text-stone-400">
-              Inspect firearms, optics, ammunition, callers, field gear, and hunter apparel in 3D before purchase.
+              {cat === 'vehicle'
+                ? 'Inspect boats, marine outboard motors, ATVs, and torque upgrade kits in 3D before purchase.'
+                : 'Inspect firearms, optics, ammunition, callers, field gear, and hunter apparel in 3D before purchase.'}
             </p>
           </div>
           <div className="flex items-center gap-3 sm:gap-4">

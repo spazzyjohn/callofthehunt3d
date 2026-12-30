@@ -16,6 +16,7 @@ import { MultiplayerClient } from './engine/multiplayer';
 import { HudSnapshot, SimulationCallbacks, WildernessSimulation } from './engine/simulation';
 import {
   AnimalSighting,
+  EquipmentCategory,
   GraphicsSettings,
   HarvestData,
   MultiplayerPlayerState,
@@ -45,6 +46,7 @@ export default function App() {
 
   const [pendingHarvest, setPendingHarvest] = useState<{ data: HarvestData; animalId: string } | null>(null);
   const [taxidermySlotId, setTaxidermySlotId] = useState<string | undefined>(undefined);
+  const [shopInitialCategory, setShopInitialCategory] = useState<'all' | EquipmentCategory>('all');
   const [notification, setNotification] = useState<{ msg: string; tone: 'info' | 'success' | 'warn' } | null>(null);
   const notifyTimerRef = useRef<number>(0);
 
@@ -268,7 +270,14 @@ export default function App() {
         setPendingHarvest({ data: harvest, animalId });
         setModal('harvest');
       },
-      onOpenShop: () => setModal('shop'),
+      onOpenShop: () => {
+        setShopInitialCategory('all');
+        setModal('shop');
+      },
+      onOpenVehicleShop: () => {
+        setShopInitialCategory('vehicle');
+        setModal('shop');
+      },
       onOpenTaxidermy: (slotId) => {
         setTaxidermySlotId(slotId);
         setModal('taxidermy');
@@ -530,7 +539,11 @@ export default function App() {
     if (item.vehicleKind === 'atv') {
       showToast(`Purchased ${item.name} — Press [V] outdoors to summon it!`, 'success');
     } else if (item.vehicleKind === 'boat') {
-      showToast(`Purchased ${item.name} — Moored & upgraded at Heron Lake pier!`, 'success');
+      showToast(`Purchased ${item.name} — Moored & upgraded at Mossbrook Harbour & Heron Lake!`, 'success');
+    } else if (item.id.includes('motor')) {
+      showToast(`Fitted ${item.name} — Boat speed & thrust upgraded across the reserve!`, 'success');
+    } else if (item.id.includes('winch')) {
+      showToast(`Installed ${item.name} — ATV torque & trail speed boosted!`, 'success');
     } else {
       showToast(`Purchased ${item.name}`, 'success');
     }
@@ -648,7 +661,7 @@ export default function App() {
               {mpRoom ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="text-stone-300">
-                    Share code <span className="font-mono-tabular font-bold text-amber-300">{mpRoom.roomCode}</span> with friends to hunt together.
+                    Share 4-letter code <span className="font-mono-tabular font-bold text-amber-300">{mpRoom.roomCode}</span> with friends to connect directly via PeerJS.
                   </div>
                   <button
                     type="button"
@@ -674,15 +687,15 @@ export default function App() {
                     onClick={hostCoopRoom}
                     className="sm:col-span-3 px-3 py-2 bg-emerald-700/80 hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                   >
-                    {mpBusy ? 'Connecting...' : 'Host Room'}
+                    {mpBusy ? 'Connecting...' : 'Create Room'}
                   </button>
                   <div className="sm:col-span-5 flex gap-1.5">
                     <input
                       type="text"
                       value={roomCodeInput}
                       onChange={(e) => setRoomCodeInput(e.target.value.toUpperCase())}
-                      placeholder="Code (e.g. X4K9)"
-                      maxLength={6}
+                      placeholder="4-Letter Code (e.g. X4KM)"
+                      maxLength={24}
                       className="min-w-0 flex-1 px-2.5 py-2 bg-[#0d130f] border border-white/15 text-xs font-mono-tabular uppercase text-white focus:outline-none focus:border-amber-500"
                     />
                     <button
@@ -944,10 +957,11 @@ export default function App() {
         />
       )}
 
-      {/* Lodge Outfitter Shop */}
+      {/* Lodge Outfitter & Marine Motor Shop */}
       {modal === 'shop' && (
         <LodgeShopModal
           gameState={gameState}
+          initialCategory={shopInitialCategory}
           onClose={closeModalToGame}
           onBuyItem={handleBuyItem}
         />

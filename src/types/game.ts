@@ -1,4 +1,4 @@
-export type SpeciesCategory = 'deer' | 'mammal' | 'bird';
+export type SpeciesCategory = 'deer' | 'mammal' | 'bird' | 'reptile';
 
 export type SpeciesId =
   | 'roe_deer'
@@ -29,6 +29,14 @@ export type SpeciesId =
   | 'bighorn_sheep'
   | 'mountain_goat'
   | 'pronghorn'
+  | 'banteng'
+  | 'african_lion'
+  | 'plains_zebra'
+  | 'alpine_ibex'
+  | 'snow_leopard'
+  | 'himalayan_yak'
+  | 'alligator'
+  | 'florida_panther'
   | 'mallard_duck'
   | 'pheasant'
   | 'wild_turkey'
@@ -38,7 +46,7 @@ export type SpeciesId =
   | 'ptarmigan'
   | 'golden_eagle';
 
-export type HabitatType = 'forest' | 'meadow' | 'lake' | 'mountain' | 'marsh';
+export type HabitatType = 'forest' | 'meadow' | 'lake' | 'mountain' | 'marsh' | 'savanna' | 'swamp' | 'alpine';
 
 export type AnimalAlertState = 'calm' | 'suspicious' | 'spooked';
 

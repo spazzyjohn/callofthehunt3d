@@ -994,6 +994,51 @@ export const GAME_ITEMS: GameItem[] = [
       Usage: 'Press [E] at Dock',
     },
   },
+  {
+    id: 'vehicle_motor_outboard_15',
+    name: 'Mariner 15HP Outboard Motor',
+    category: 'vehicle',
+    description: 'Twin-cylinder marine outboard upgrade fitted by Mossbrook Marine & Motors. Boosts all boat cruising and boost speeds by 30%.',
+    price: 850,
+    unlockedLevel: 1,
+    iconKey: 'vehicle',
+    stats: {
+      Type: 'Boat Engine',
+      Power: '15 HP Marine',
+      SpeedBonus: '+30% Boat Speed',
+      Fitment: 'All Reserve Boats',
+    },
+  },
+  {
+    id: 'vehicle_motor_twin_40',
+    name: 'Silverpine 40HP Jet Drive',
+    category: 'vehicle',
+    description: 'High-thrust shallow-water marine jet outboard for rapid river crossings from the lodge harbour up to Pinecrest Island.',
+    price: 2150,
+    unlockedLevel: 2,
+    iconKey: 'vehicle',
+    stats: {
+      Type: 'Marine Jet Drive',
+      Power: '40 HP Twin',
+      SpeedBonus: '+60% Boat Speed',
+      Fitment: 'All Reserve Boats',
+    },
+  },
+  {
+    id: 'vehicle_atv_winch_kit',
+    name: 'ATV Heavy Torque & Suspension Kit',
+    category: 'vehicle',
+    description: 'Forged clutch springs, heavy-duty winching bumper, and knobby trail tires that boost ATV hill speed and acceleration by 30%.',
+    price: 1100,
+    unlockedLevel: 1,
+    iconKey: 'vehicle',
+    stats: {
+      Type: 'ATV Upgrade Kit',
+      TorqueBonus: '+30% Top Speed',
+      Suspension: 'Coil-Over Trail',
+      Fitment: 'All Owned ATVs',
+    },
+  },
 
   // ================= EXTRA SUPPLIES & MARSH APPAREL =================
   {
@@ -1270,7 +1315,7 @@ export const GAME_ITEMS: GameItem[] = [
     stats: { Type: 'Jacket', Style: 'Upland Blaze' },
   },
   {
-    id: 'cosmetic_hat_ushanka',
+    id: 'cosmetic_hat_winter_trapper',
     name: 'Winter Fur Trapper Hat',
     category: 'cosmetic',
     description: 'Fleece-lined shearling earflap trapper hat crafted for sub-zero mountain goat and ptarmigan hunts.',

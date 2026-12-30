@@ -23,6 +23,69 @@ function buildItemPreviewObject(item: GameItem): THREE.Group {
   const g = new THREE.Group();
 
   if (item.category === 'vehicle') {
+    if (item.id.includes('motor')) {
+      const is40 = item.id.includes('40');
+      const cowlMat = makeStd(is40 ? '#1f2937' : '#0f4c5c', 0.3, 0.42);
+      const stripeMat = makeStd(is40 ? '#fbbf24' : '#38bdf8', 0.34, 0.25);
+      const metalMat = makeStd('#252a2e', 0.4, 0.78);
+      const brassMat = makeStd('#d0a246', 0.26, 0.88);
+
+      const cowling = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.19, 8, 16), cowlMat);
+      cowling.rotation.x = Math.PI / 2;
+      cowling.scale.set(0.95, 1.0, 1.18);
+      cowling.position.set(0, 0.26, 0.04);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.04, 0.34), stripeMat);
+      stripe.position.set(0, 0.26, 0.04);
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.72, 0.15), metalMat);
+      leg.position.set(0, -0.18, 0.04);
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.024, 0.2), metalMat);
+      fin.position.set(0, -0.39, 0.09);
+      const tiller = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.52, 10), metalMat);
+      tiller.rotation.x = Math.PI / 2;
+      tiller.position.set(-0.08, 0.15, -0.24);
+      const propHub = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.095, 10), brassMat);
+      propHub.rotation.x = Math.PI / 2;
+      propHub.position.set(0, -0.48, 0.17);
+      g.add(cowling, stripe, leg, fin, tiller, propHub);
+      for (let b = 0; b < 3; b++) {
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.058, 0.016), brassMat);
+        blade.position.set(0, -0.48, 0.17);
+        blade.rotation.z = (b / 3) * Math.PI * 2;
+        blade.rotation.y = 0.26;
+        g.add(blade);
+      }
+      g.rotation.y = Math.PI * 0.28;
+      return g;
+    }
+
+    if (item.id.includes('winch')) {
+      const steelMat = makeStd('#23272b', 0.38, 0.8);
+      const cableMat = makeStd('#9ca3af', 0.3, 0.85);
+      const springMat = makeStd('#eab308', 0.35, 0.35);
+      const rubberMat = makeStd('#17191b', 0.88, 0.04);
+      const hookMat = makeStd('#dc2626', 0.4, 0.3);
+
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.1, 0.22), steelMat);
+      frame.position.set(0, -0.05, 0);
+      const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.26, 16), cableMat);
+      drum.rotation.z = Math.PI / 2;
+      drum.position.set(0, 0.07, 0);
+      const hook = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.014, 8, 12), hookMat);
+      hook.position.set(0, 0.06, 0.16);
+      g.add(frame, drum, hook);
+
+      for (const sx of [-0.22, 0.22]) {
+        const shock = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.34, 12), springMat);
+        shock.position.set(sx, 0.14, -0.06);
+        shock.rotation.z = sx * -0.45;
+        const tire = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.065, 10, 18), rubberMat);
+        tire.rotation.y = Math.PI / 2;
+        tire.position.set(sx * 1.45, -0.02, -0.14);
+        g.add(shock, tire);
+      }
+      return g;
+    }
+
     if (item.vehicleKind === 'boat') {
       const rig = buildBoatMesh(
         item.vehicleVariant === 'duck' || item.vehicleVariant === 'skiff' ? item.vehicleVariant : 'row'

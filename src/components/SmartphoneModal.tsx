@@ -368,39 +368,54 @@ export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
                 >
                   {/* Topo background */}
                   <rect width="320" height="320" fill="#1b291e" />
-                  {/* Expanded Frontier Biomes */}
-                  <circle cx={toSvg(585, 25)[0]} cy={toSvg(585, 25)[1]} r="40" fill="#3a3922" />
-                  <circle cx={toSvg(-535, 520)[0]} cy={toSvg(-535, 520)[1]} r="38" fill="#462b22" />
-                  <circle cx={toSvg(-640, -480)[0]} cy={toSvg(-640, -480)[1]} r="40" fill="#182b23" />
-                  <circle cx={toSvg(495, -485)[0]} cy={toSvg(495, -485)[1]} r="36" fill="#233722" />
+                  {/* Expanded Frontier Biomes (scaled dynamically to mapSpan) */}
+                  <circle cx={toSvg(585, 25)[0]} cy={toSvg(585, 25)[1]} r={(260 / mapSpan) * 320} fill="#3a3922" />
+                  <circle cx={toSvg(-535, 520)[0]} cy={toSvg(-535, 520)[1]} r={(250 / mapSpan) * 320} fill="#462b22" />
+                  <circle cx={toSvg(-640, -480)[0]} cy={toSvg(-640, -480)[1]} r={(260 / mapSpan) * 320} fill="#182b23" />
+                  <circle cx={toSvg(495, -485)[0]} cy={toSvg(495, -485)[1]} r={(235 / mapSpan) * 320} fill="#233722" />
+                  {/* Golden Savanna & Watering Hole Oasis */}
+                  <circle cx={toSvg(1060, -140)[0]} cy={toSvg(1060, -140)[1]} r={(340 / mapSpan) * 320} fill="#8f7242" opacity="0.88" />
+                  <ellipse cx={toSvg(1130, -180)[0]} cy={toSvg(1130, -180)[1]} rx={(52 / mapSpan) * 320} ry={(40 / mapSpan) * 320} fill="#1f5866" />
+                  {/* High Alps Glaciated Peaks & Glacial Tarn */}
+                  <circle cx={toSvg(-760, -1040)[0]} cy={toSvg(-760, -1040)[1]} r={(330 / mapSpan) * 320} fill="#556066" />
+                  <circle cx={toSvg(-760, -1040)[0]} cy={toSvg(-760, -1040)[1]} r={(185 / mapSpan) * 320} fill="#dce5ec" opacity="0.82" />
+                  <ellipse cx={toSvg(-705, -965)[0]} cy={toSvg(-705, -965)[1]} rx={(44 / mapSpan) * 320} ry={(36 / mapSpan) * 320} fill="#236073" />
+                  {/* Everglades Bayou / Swamp & Braided Channels */}
+                  <circle cx={toSvg(-320, 1060)[0]} cy={toSvg(-320, 1060)[1]} r={(340 / mapSpan) * 320} fill="#243b2a" />
+                  <ellipse cx={toSvg(-320, 1060)[0]} cy={toSvg(-320, 1060)[1]} rx={(92 / mapSpan) * 320} ry={(56 / mapSpan) * 320} fill="#1e4a52" opacity="0.9" />
+                  <ellipse cx={toSvg(-240, 995)[0]} cy={toSvg(-240, 995)[1]} rx={(62 / mapSpan) * 320} ry={(42 / mapSpan) * 320} fill="#1e4a52" opacity="0.85" />
+                  <ellipse cx={toSvg(-410, 1110)[0]} cy={toSvg(-410, 1110)[1]} rx={(70 / mapSpan) * 320} ry={(46 / mapSpan) * 320} fill="#1e4a52" opacity="0.85" />
                   {/* Frostpeak Heights (NW Snow Ridge) */}
-                  <circle cx={toSvg(-275, -275)[0]} cy={toSvg(-275, -275)[1]} r="25" fill="#2e393a" />
-                  <circle cx={toSvg(-275, -275)[0]} cy={toSvg(-275, -275)[1]} r="14" fill="#637074" />
+                  <circle cx={toSvg(-275, -275)[0]} cy={toSvg(-275, -275)[1]} r={(165 / mapSpan) * 320} fill="#2e393a" />
+                  <circle cx={toSvg(-275, -275)[0]} cy={toSvg(-275, -275)[1]} r={(92 / mapSpan) * 320} fill="#637074" />
                   {/* Cragstone Ridge elevation */}
-                  <circle cx={toSvg(215, 215)[0]} cy={toSvg(215, 215)[1]} r="28" fill="#2c352d" />
-                  <circle cx={toSvg(215, 215)[0]} cy={toSvg(215, 215)[1]} r="16" fill="#414a42" />
+                  <circle cx={toSvg(215, 215)[0]} cy={toSvg(215, 215)[1]} r={(182 / mapSpan) * 320} fill="#2c352d" />
+                  <circle cx={toSvg(215, 215)[0]} cy={toSvg(215, 215)[1]} r={(104 / mapSpan) * 320} fill="#414a42" />
                   {/* Whispering Pines */}
-                  <circle cx={toSvg(-195, -125)[0]} cy={toSvg(-195, -125)[1]} r="24" fill="#152418" />
+                  <circle cx={toSvg(-195, -125)[0]} cy={toSvg(-195, -125)[1]} r={(156 / mapSpan) * 320} fill="#152418" />
                   {/* Ashwood Marsh */}
-                  <circle cx={toSvg(25, -315)[0]} cy={toSvg(25, -315)[1]} r="20" fill="#213834" />
+                  <circle cx={toSvg(25, -315)[0]} cy={toSvg(25, -315)[1]} r={(130 / mapSpan) * 320} fill="#213834" />
                   {/* Heron Lake, Prairie Tarn, Pinecrest Bay & Training Island */}
-                  <ellipse cx={toSvg(175, -145)[0]} cy={toSvg(175, -145)[1]} rx="18" ry="14" fill="#1d495c" />
-                  <ellipse cx={toSvg(610, -140)[0]} cy={toSvg(610, -140)[1]} rx="12" ry="9" fill="#1d495c" />
-                  <ellipse cx={toSvg(590, 700)[0]} cy={toSvg(590, 700)[1]} rx="38" ry="44" fill="#194256" />
+                  <ellipse cx={toSvg(175, -145)[0]} cy={toSvg(175, -145)[1]} rx={(115 / mapSpan) * 320} ry={(90 / mapSpan) * 320} fill="#1d495c" />
+                  <ellipse cx={toSvg(610, -140)[0]} cy={toSvg(610, -140)[1]} rx={(78 / mapSpan) * 320} ry={(58 / mapSpan) * 320} fill="#1d495c" />
+                  <ellipse cx={toSvg(590, 700)[0]} cy={toSvg(590, 700)[1]} rx={(245 / mapSpan) * 320} ry={(285 / mapSpan) * 320} fill="#194256" />
                   <rect
                     x={toSvg(528, 548)[0]}
                     y={toSvg(528, 548)[1]}
                     width={((652 - 528) / mapSpan) * 320}
                     height={((842 - 548) / mapSpan) * 320}
-                    rx="7"
+                    rx="5"
                     fill="#2b4229"
                     stroke="#9c8a66"
-                    strokeWidth="1.2"
+                    strokeWidth="1"
                   />
-                  <circle cx={toSvg(-58, -58)[0]} cy={toSvg(-58, -58)[1]} r="4.8" fill="#22546a" />
-                  <circle cx={toSvg(58, 52)[0]} cy={toSvg(58, 52)[1]} r="4.8" fill="#22546a" />
+                  <circle cx={toSvg(-58, -58)[0]} cy={toSvg(-58, -58)[1]} r={(32 / mapSpan) * 320} fill="#22546a" />
+                  <circle cx={toSvg(58, 52)[0]} cy={toSvg(58, 52)[1]} r={(32 / mapSpan) * 320} fill="#22546a" />
+                  <ellipse cx={toSvg(-48, 44)[0]} cy={toSvg(-48, 44)[1]} rx={(21 / mapSpan) * 320} ry={(20 / mapSpan) * 320} fill="#22546a" />
+                  <ellipse cx={toSvg(-132, -22)[0]} cy={toSvg(-132, -22)[1]} rx={(24 / mapSpan) * 320} ry={(20 / mapSpan) * 320} fill="#22546a" />
+                  <ellipse cx={toSvg(995, -52)[0]} cy={toSvg(995, -52)[1]} rx={(25 / mapSpan) * 320} ry={(23 / mapSpan) * 320} fill="#1f5866" />
                   {/* Mossbrook River */}
-                  <path d={riverPathD} stroke="#23576d" strokeWidth="3.8" fill="none" />
+                  <path d={riverPathD} stroke="#23576d" strokeWidth="3.6" fill="none" />
 
                   {/* Regions */}
                   {WORLD_REGIONS.map((reg) => {
@@ -975,7 +990,7 @@ export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
                         waterQuality: 'simple',
                         atmosphericLighting: 'standard',
                         anisotropy: 1,
-                        drawDistance: 105,
+                        drawDistance: 180,
                       },
                       medium: {
                         quality: 'medium',
@@ -986,7 +1001,7 @@ export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
                         waterQuality: 'reflective',
                         atmosphericLighting: 'enhanced',
                         anisotropy: 4,
-                        drawDistance: 145,
+                        drawDistance: 260,
                       },
                       high: {
                         quality: 'high',
@@ -997,7 +1012,7 @@ export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
                         waterQuality: 'reflective',
                         atmosphericLighting: 'enhanced',
                         anisotropy: 8,
-                        drawDistance: 190,
+                        drawDistance: 360,
                       },
                       ultra: {
                         quality: 'ultra',
@@ -1008,7 +1023,7 @@ export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
                         waterQuality: 'reflective',
                         atmosphericLighting: 'cinematic',
                         anisotropy: 16,
-                        drawDistance: 245,
+                        drawDistance: 460,
                       },
                     };
                     return (
@@ -1034,7 +1049,7 @@ export const SmartphoneModal: React.FC<SmartphoneModalProps> = ({
                   <input
                     type="range"
                     min={90}
-                    max={280}
+                    max={480}
                     step={10}
                     value={gameState.settings.drawDistance}
                     onChange={(e) => onUpdateSettings({ ...gameState.settings, drawDistance: Number(e.target.value) })}

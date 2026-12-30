@@ -1,14 +1,25 @@
 import { OUTPOST_LOCATIONS, WORLD_REGIONS } from '../data/missions';
 import { HabitatType, WorldRegion } from '../types/game';
 
-export const WORLD_SIZE = 2400;
+export const WORLD_SIZE = 3600;
 export const HALF_WORLD = WORLD_SIZE / 2;
-export const PLAYABLE_RADIUS = 1040;
+export const PLAYABLE_RADIUS = 1620;
 export const WATER_LEVEL = -1.6;
 export const LODGE_GROUND_Y = 2.6;
 export const TRAINING_GROUND_Y = 2.8;
+
+// New biome landmark anchors
+export const SAVANNA_CENTER = { x: 1060, z: -140 };
+export const SAVANNA_OASIS_CENTER = { x: 1085, z: -165 };
+export const HIGH_ALPS_CENTER = { x: -760, z: -1040 };
+export const ALPS_TARN_CENTER = { x: -715, z: -925 };
+export const SWAMP_CENTER = { x: -320, z: 1060 };
 export const TRAINING_ISLAND_CENTER = { x: 590, z: 700 };
 export const TRAINING_SPAWN = { x: 586, z: 817 };
+export const HARBOUR_BAY_CENTER = { x: 18, z: 128 };
+export const HARBOUR_GROUND_Y = WATER_LEVEL + 2.05;
+export const HARBOUR_DOCK_POS = { x: 18, z: 100 };
+export const HARBOUR_SHOP_POS = { x: 7, z: 91 };
 
 export function isTrainingRangeArea(x: number, z: number): boolean {
   return x >= 510 && x <= 675 && z >= 525 && z <= 865;
@@ -16,6 +27,10 @@ export function isTrainingRangeArea(x: number, z: number): boolean {
 
 export function isTrainingBayArea(x: number, z: number): boolean {
   return Math.hypot((x - 590) * 0.9, (z - 700) * 0.72) < 285;
+}
+
+export function isHarbourArea(x: number, z: number): boolean {
+  return x >= -12 && x <= 44 && z >= 76 && z <= 166;
 }
 
 function hash2D(x: number, z: number): number {
@@ -56,6 +71,33 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+// Shared scenic drinking ponds (small intimate shorelines where wildlife gather to drink)
+export interface DrinkingPond {
+  name: string;
+  cx: number;
+  cz: number;
+  radius: number;
+  sx: number;
+  sz: number;
+}
+
+export const DRINKING_PONDS: DrinkingPond[] = [
+  { name: 'Woodland Duckpond', cx: -58, cz: -58, radius: 26, sx: 1.05, sz: 0.92 },
+  { name: 'Meadow Duckpond', cx: 58, cz: 52, radius: 24, sx: 0.95, sz: 1.1 },
+  { name: 'Lodge View Pond', cx: -48, cz: 44, radius: 21, sx: 1.0, sz: 0.94 },
+  { name: 'Briar Creek Pond', cx: -132, cz: -22, radius: 22, sx: 1.08, sz: 0.9 },
+  { name: 'Prairie Tarn', cx: 610, cz: -140, radius: 46, sx: 0.9, sz: 1.1 },
+  { name: 'Savanna Scrub Pool', cx: 995, cz: -52, radius: 24, sx: 1.02, sz: 0.95 },
+  { name: 'Savanna Oasis', cx: SAVANNA_OASIS_CENTER.x, cz: SAVANNA_OASIS_CENTER.z, radius: 66, sx: 0.88, sz: 1.08 },
+  { name: 'Alps Glacial Tarn', cx: ALPS_TARN_CENTER.x, cz: ALPS_TARN_CENTER.z, radius: 56, sx: 0.92, sz: 1.15 },
+];
+
+// River half-width: extra wide right outside the starter lodge & harbour bay, tapering gently upstream/downstream
+export function riverHalfWidthAt(x: number): number {
+  const lodgeWide = 1 - smoothstep(95, 290, Math.abs(x + 8));
+  return 23 + lodgeWide * 10.5;
+}
+
 // Distance to winding river spline
 export function distanceToRiver(x: number, z: number): number {
   const riverZ = 128 + Math.sin(x * 0.014) * 38 + Math.cos(x * 0.007) * 22;
@@ -69,9 +111,9 @@ export const BRIDGE_CENTER_Z =
 const BRIDGE_RIVER_SLOPE =
   Math.cos(BRIDGE_CENTER_X * 0.014) * 38 * 0.014 - Math.sin(BRIDGE_CENTER_X * 0.007) * 22 * 0.007;
 export const BRIDGE_YAW = -Math.atan2(BRIDGE_RIVER_SLOPE, 1);
-export const BRIDGE_HALF_LEN = 25;
-export const BRIDGE_HALF_WIDTH = 2.9;
-export const BRIDGE_CLEAR_PEAK_Y = WATER_LEVEL + 4.55;
+export const BRIDGE_HALF_LEN = 34;
+export const BRIDGE_HALF_WIDTH = 3.1;
+export const BRIDGE_CLEAR_PEAK_Y = WATER_LEVEL + 4.95;
 
 export function getBridgeWorldPoint(lx: number, lz: number): [number, number] {
   const c = Math.cos(BRIDGE_YAW);
@@ -115,13 +157,14 @@ export function getBridgeDeckYAt(x: number, z: number): number | null {
   return null;
 }
 
-// Distance to dirt woodland trail loop
+// Distance to dirt woodland trail loop & lodge-to-harbour marina spur
 export function distanceToTrail(x: number, z: number): number {
   const dLakeTrail =
     Math.abs(z + x * 0.78 - 18) * (x > -10 && x < 130 && z > -110 && z < 45 ? 1 : 999);
+  const dHarbourRoad = z >= 13 && z <= 95 ? Math.abs(x - (z - 13) * 0.08) : 999;
   const r = Math.hypot(x + 25, z - 25);
   const ringTrail = Math.abs(r - 92 + Math.sin(Math.atan2(z - 25, x + 25) * 3) * 16);
-  return Math.min(dLakeTrail, ringTrail);
+  return Math.min(dLakeTrail, dHarbourRoad, ringTrail);
 }
 
 // Deterministic pad heights for remote regional outposts so cabins sit flush on level earth
@@ -143,6 +186,12 @@ function outpostBaseHeight(outpostId: string): number {
       return 7.5;
     case 'outpost_training':
       return TRAINING_GROUND_Y;
+    case 'outpost_savanna':
+      return 4.6;
+    case 'outpost_alps':
+      return 26.5;
+    case 'outpost_swamp':
+      return WATER_LEVEL + 1.85;
     default:
       return LODGE_GROUND_Y;
   }
@@ -207,6 +256,27 @@ export function groundHeightAt(x: number, z: number): number {
     h = h * (1 - pondFactor) + (WATER_LEVEL - 1.3) * pondFactor;
   }
 
+  // Lodge View Pond (intimate drinking pond SW of starter lodge: center -48, 44)
+  const dPond3 = Math.hypot((x + 48) * 1.0, (z - 44) * 0.94);
+  if (dPond3 < 23) {
+    const pondFactor = 1 - smoothstep(8, 23, dPond3);
+    h = h * (1 - pondFactor) + (WATER_LEVEL - 1.35) * pondFactor;
+  }
+
+  // Briar Creek Pond (quiet west meadow watering hole: center -132, -22)
+  const dPond4 = Math.hypot((x + 132) * 1.08, (z + 22) * 0.9);
+  if (dPond4 < 25) {
+    const pondFactor = 1 - smoothstep(9, 25, dPond4);
+    h = h * (1 - pondFactor) + (WATER_LEVEL - 1.45) * pondFactor;
+  }
+
+  // Savanna Scrub Pool (smaller drinking hole near Golden Savanna outpost: 995, -52)
+  const dPond5 = Math.hypot((x - 995) * 1.02, (z + 52) * 0.95);
+  if (dPond5 < 27) {
+    const pondFactor = 1 - smoothstep(10, 27, dPond5);
+    h = h * (1 - pondFactor) + (WATER_LEVEL - 1.55) * pondFactor;
+  }
+
   // Ashwood Marsh low basin & marsh duckpond (North: center 25, -315)
   const dMarsh = Math.hypot(x - 25, z + 315);
   if (dMarsh < 95) {
@@ -255,12 +325,101 @@ export function groundHeightAt(x: number, z: number): number {
     h += clw * (4.5 + fbm(x * 0.008, z * 0.008, 2) * 4.2);
   }
 
-  // Mossbrook River channel (cutting across south meadow & prairie)
+  // ===== NEW BIOME 1: GOLDEN SAVANNA (East sandy plains, gentle dunes & oasis watering hole) =====
+  const dSavanna = Math.hypot((x - SAVANNA_CENTER.x) * 0.88, (z - SAVANNA_CENTER.z) * 0.94);
+  if (dSavanna < 380) {
+    const sw = 1 - smoothstep(130, 380, dSavanna);
+    const dune = Math.sin(x * 0.011 + z * 0.008) * 1.65 + fbm(x * 0.006, z * 0.006, 3) * 3.1;
+    const savannaBase = 4.4 + dune;
+    h = h * (1 - sw * 0.88) + savannaBase * (sw * 0.88);
+    // Low dry kopje rocky outcrops on eastern rim
+    const dKopje = Math.hypot(x - 1245, z + 45);
+    if (dKopje < 75) {
+      const kw = 1 - smoothstep(18, 75, dKopje);
+      h += kw * (10.5 + fbm(x * 0.03, z * 0.03, 2) * 4.0);
+    }
+  }
+  // Golden Savanna Oasis Watering Hole (1085, -165)
+  const dOasis = Math.hypot((x - SAVANNA_OASIS_CENTER.x) * 0.88, (z - SAVANNA_OASIS_CENTER.z) * 1.08);
+  if (dOasis < 68) {
+    const ow = 1 - smoothstep(22, 68, dOasis);
+    h = h * (1 - ow) + (WATER_LEVEL - 2.6) * ow;
+  }
+
+  // ===== NEW BIOME 2: HIGH ALPS (Dramatic towering craggy glaciated peaks + glacial tarn) =====
+  const dAlps = Math.hypot((x - HIGH_ALPS_CENTER.x) * 0.9, (z - HIGH_ALPS_CENTER.z) * 0.95);
+  if (dAlps < 395) {
+    const aw = 1 - smoothstep(55, 395, dAlps);
+    const ridgeA = Math.abs(fbm(x * 0.0075 + 2.4, z * 0.0075 - 1.9, 4));
+    const ridgeB = Math.abs(fbm(x * 0.015 - 5.2, z * 0.015 + 3.1, 3));
+    const sharpPeak = Math.pow(Math.max(0, 1 - ridgeA * 1.45), 1.6) * 58 + (1 - ridgeB) * 18;
+    const twinPeak1 = Math.max(0, 1 - Math.hypot(x + 835, z + 1110) / 170);
+    const twinPeak2 = Math.max(0, 1 - Math.hypot(x + 695, z + 1090) / 150);
+    const summitBoost = (twinPeak1 * twinPeak1 * 48 + twinPeak2 * twinPeak2 * 38);
+    h += aw * (26 + sharpPeak * 0.72 + summitBoost);
+  }
+  // Alpine Glacial Tarn (emerald meltwater lake tucked below the main cliffs)
+  const dTarnAlps = Math.hypot((x - ALPS_TARN_CENTER.x) * 0.92, (z - ALPS_TARN_CENTER.z) * 1.15);
+  if (dTarnAlps < 58) {
+    const tw = 1 - smoothstep(18, 58, dTarnAlps);
+    h = h * (1 - tw) + (WATER_LEVEL - 2.9) * tw;
+  }
+
+  // ===== NEW BIOME 3: EVERGLADES SWAMP (Wide braided bayou water channels + mossy hammocks) =====
+  const dSwamp = Math.hypot((x - SWAMP_CENTER.x) * 0.88, (z - SWAMP_CENTER.z) * 0.92);
+  if (dSwamp < 385) {
+    const swpW = 1 - smoothstep(155, 385, dSwamp);
+    const braided = Math.sin(x * 0.022 + fbm(x * 0.009, z * 0.009, 2) * 3.4) * Math.cos(z * 0.02 + fbm(x * 0.008 + 4.1, z * 0.008, 2) * 3.2);
+    // Low hammock islands rise gently above water (~+0.8 to +1.8m), dark braided sloughs dip cleanly below WATER_LEVEL (~-1.1 to -2.2m)
+    const swampBed =
+      braided > 0.16
+        ? WATER_LEVEL + 0.55 + (braided - 0.16) * 2.15 + fbm(x * 0.04, z * 0.04, 2) * 0.25
+        : WATER_LEVEL - 1.35 + braided * 1.45;
+    h = h * (1 - swpW * 0.94) + swampBed * (swpW * 0.94);
+
+    // Keep Bayou Cypress Landing trail approach mostly wadeable/dry
+    const dLandingApproach = Math.hypot(x + 210, z - 880);
+    if (dLandingApproach < 36) {
+      const lw = 1 - smoothstep(14, 36, dLandingApproach);
+      h = h * (1 - lw) + (WATER_LEVEL + 1.65) * lw;
+    }
+  }
+
+  // Mossbrook River channel (wider & grander outside starter lodge / harbour bay!)
   if (x > -880 && x < 780) {
     const rDist = distanceToRiver(x, z);
-    if (rDist < 19) {
-      const riverFactor = 1 - smoothstep(5.0, 19, rDist);
-      h = h * (1 - riverFactor) + (WATER_LEVEL - 1.65) * riverFactor;
+    const rw = riverHalfWidthAt(x);
+    if (rDist < rw) {
+      const riverFactor = 1 - smoothstep(rw * 0.34, rw, rDist);
+      h = h * (1 - riverFactor) + (WATER_LEVEL - 1.95) * riverFactor;
+    }
+  }
+
+  // Mossbrook Mini Harbour Cove ("Inside Bay") & Boat/Motor Yard off starter lodge river
+  if (x > -18 && x < 50 && z > 72 && z < 172) {
+    // 1. Flat dry marina yard & trail apron along the north cove bank
+    const dxYard = x < -4 ? -4 - x : x > 33 ? x - 33 : 0;
+    const dzYard = z < 83 ? 83 - z : z > 99 ? z - 99 : 0;
+    const yardDist = Math.hypot(dxYard, dzYard);
+    if (yardDist < 14) {
+      const yf = 1 - smoothstep(0, 14, yardDist);
+      h = h * (1 - yf) + HARBOUR_GROUND_Y * yf;
+    }
+
+    // 2. Sheltered horseshoe Inside Bay connecting directly south into Mossbrook River
+    const dBay = Math.hypot((x - HARBOUR_BAY_CENTER.x) / 19.5, (z - HARBOUR_BAY_CENTER.z) / 27.5);
+    if (dBay < 1.38) {
+      const bayF = 1 - smoothstep(0.68, 1.38, dBay);
+      const bayBed = WATER_LEVEL - 2.35;
+      h = h * (1 - bayF) + bayBed * bayF;
+    }
+
+    // 3. Gently sloped gravel boat launch slipway on East cove flank (x: 25..31, z: 96..113)
+    if (x >= 23.5 && x <= 32.5 && z >= 95 && z <= 115) {
+      const wx = 1 - smoothstep(2.5, 4.5, Math.abs(x - 28));
+      const tRamp = smoothstep(96, 113, z);
+      const rampY = HARBOUR_GROUND_Y * (1 - tRamp) + (WATER_LEVEL - 1.45) * tRamp;
+      h = h * (1 - wx) + rampY * wx;
     }
   }
 
@@ -274,9 +433,12 @@ export function groundHeightAt(x: number, z: number): number {
   // Flat clearing pads for the regional Quick-Travel Outposts
   for (const op of OUTPOST_LOCATIONS) {
     if (op.id === 'outpost_lodge' || op.id === 'outpost_training') continue;
+    const isAlpsOutpost = op.id === 'outpost_alps';
+    const outerR = isAlpsOutpost ? 38 : 20;
+    const innerR = isAlpsOutpost ? 13 : 8.5;
     const dOp = Math.hypot(x - op.x, z - op.z);
-    if (dOp < 20) {
-      const f = 1 - smoothstep(8.5, 20, dOp);
+    if (dOp < outerR) {
+      const f = 1 - smoothstep(innerR, outerR, dOp);
       h = h * (1 - f) + outpostBaseHeight(op.id) * f;
     }
   }
@@ -305,12 +467,12 @@ export function groundHeightAt(x: number, z: number): number {
     }
   }
 
-  // Natural outer mountain perimeter ring (> 965m), opening into coastal bay behind Training Island
+  // Natural outer mountain perimeter ring (> 1520m), opening into coastal bay behind Training Island
   const dOrigin = Math.hypot(x, z);
-  if (dOrigin > 965 && bayDist >= 260) {
+  if (dOrigin > 1520 && bayDist >= 260) {
     const bayEase = smoothstep(260, 340, bayDist);
-    const rimFactor = smoothstep(965, 1170, dOrigin) * bayEase;
-    h += rimFactor * (58 + Math.abs(fbm(x * 0.015, z * 0.015, 2)) * 28);
+    const rimFactor = smoothstep(1520, 1740, dOrigin) * bayEase;
+    h += rimFactor * (68 + Math.abs(fbm(x * 0.015, z * 0.015, 2)) * 34);
   }
 
   // Prevent random dry mountain/valley pockets from dipping below WATER_LEVEL
@@ -362,14 +524,63 @@ export function isDesignatedWaterBasin(x: number, z: number): boolean {
     if (dx * dx + dz * dz < 2304) return true;
   }
 
-  // Mossbrook River channel (bounded Z range avoids trig calls everywhere else on the map)
-  if (x > -880 && x < 780 && z > 49 && z < 208 && distanceToRiver(x, z) < 19) return true;
+  // Lodge View Pond (-48, 44)
+  if (Math.abs(x + 48) < 26 && Math.abs(z - 44) < 26) {
+    const dx = (x + 48) * 1.0;
+    const dz = (z - 44) * 0.94;
+    if (dx * dx + dz * dz < 576) return true;
+  }
+
+  // Briar Creek Pond (-132, -22)
+  if (Math.abs(x + 132) < 28 && Math.abs(z + 22) < 28) {
+    const dx = (x + 132) * 1.08;
+    const dz = (z + 22) * 0.9;
+    if (dx * dx + dz * dz < 676) return true;
+  }
+
+  // Savanna Scrub Pool (995, -52)
+  if (Math.abs(x - 995) < 30 && Math.abs(z + 52) < 30) {
+    const dx = (x - 995) * 1.02;
+    const dz = (z + 52) * 0.95;
+    if (dx * dx + dz * dz < 784) return true;
+  }
+
+  // Mossbrook River channel (wider outside starter lodge & harbour bay!)
+  if (x > -880 && x < 780 && z > 32 && z < 224 && distanceToRiver(x, z) < riverHalfWidthAt(x) + 1.5) return true;
+
+  // Mossbrook Mini Harbour Inside Bay Cove
+  if (x > -9 && x < 45 && z > 94 && z < 166) {
+    const dx = (x - HARBOUR_BAY_CENTER.x) / 19.5;
+    const dz = (z - HARBOUR_BAY_CENTER.z) / 27.5;
+    if (dx * dx + dz * dz < 1.85) return true;
+  }
 
   // Offshore Pinecrest Bay & Training Range waters
   if (x > 235 && x < 945 && z > 265 && z < 1135) {
     const dx = (x - 590) * 0.88;
     const dz = (z - 700) * 0.72;
     if (dx * dx + dz * dz < 96100) return true;
+  }
+
+  // Golden Savanna Oasis Watering Hole
+  if (Math.abs(x - SAVANNA_OASIS_CENTER.x) < 78 && Math.abs(z - SAVANNA_OASIS_CENTER.z) < 65) {
+    const dx = (x - SAVANNA_OASIS_CENTER.x) * 0.88;
+    const dz = (z - SAVANNA_OASIS_CENTER.z) * 1.08;
+    if (dx * dx + dz * dz < 4624) return true;
+  }
+
+  // High Alps Glacial Tarn
+  if (Math.abs(x - ALPS_TARN_CENTER.x) < 64 && Math.abs(z - ALPS_TARN_CENTER.z) < 52) {
+    const dx = (x - ALPS_TARN_CENTER.x) * 0.92;
+    const dz = (z - ALPS_TARN_CENTER.z) * 1.15;
+    if (dx * dx + dz * dz < 3364) return true;
+  }
+
+  // Everglades Bayou braided swamp water basin
+  if (Math.abs(x - SWAMP_CENTER.x) < 420 && Math.abs(z - SWAMP_CENTER.z) < 410) {
+    const dx = (x - SWAMP_CENTER.x) * 0.88;
+    const dz = (z - SWAMP_CENTER.z) * 0.92;
+    if (dx * dx + dz * dz < 144400) return true;
   }
 
   return false;
@@ -397,12 +608,22 @@ export function getSurfaceTypeAt(x: number, z: number): 'water' | 'mud' | 'rock'
   const y = groundHeightAt(x, z);
   if (y < WATER_LEVEL + 0.12) return 'water';
   const [, ny] = groundNormalAt(x, z);
-  if (ny < 0.82 || y > 19) return 'rock';
-  if (distanceToTrail(x, z) < 2.8 || Math.hypot(x - 25, z + 315) < 62) return 'mud';
+  if (ny < 0.82 || y > 22) return 'rock';
+  if (
+    distanceToTrail(x, z) < 2.8 ||
+    Math.hypot(x - 25, z + 315) < 62 ||
+    Math.hypot((x - SAVANNA_CENTER.x) * 0.88, (z - SAVANNA_CENTER.z) * 0.94) < 280 ||
+    Math.hypot((x - SWAMP_CENTER.x) * 0.88, (z - SWAMP_CENTER.z) * 0.92) < 260
+  ) {
+    return 'mud';
+  }
   return 'grass';
 }
 
 export function getHabitatAt(x: number, z: number): HabitatType {
+  if (Math.hypot((x - SWAMP_CENTER.x) * 0.88, (z - SWAMP_CENTER.z) * 0.92) < 330) return 'swamp';
+  if (Math.hypot((x - SAVANNA_CENTER.x) * 0.88, (z - SAVANNA_CENTER.z) * 0.94) < 335) return 'savanna';
+  if (Math.hypot((x - HIGH_ALPS_CENTER.x) * 0.9, (z - HIGH_ALPS_CENTER.z) * 0.95) < 335) return 'alpine';
   if (Math.hypot(x - 175, z + 145) < 130 || Math.hypot(x - 610, z + 140) < 55) return 'lake';
   if (Math.hypot(x - 25, z + 315) < 130) return 'marsh';
   if (

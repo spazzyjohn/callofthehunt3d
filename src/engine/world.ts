@@ -7,6 +7,7 @@ import { setAnimalMaterialsQuality } from './animals';
 import { DeviceProfile } from './deviceProfile';
 import { LodgeBoxCollider, LodgeInteractTarget } from './lodge';
 import {
+  ALPS_TARN_CENTER,
   BRIDGE_CENTER_X,
   BRIDGE_CENTER_Z,
   BRIDGE_HALF_LEN,
@@ -18,10 +19,16 @@ import {
   groundHeightAt,
   groundNormalAt,
   HALF_WORLD,
+  HIGH_ALPS_CENTER,
   isDesignatedWaterBasin,
+  isHarbourArea,
   isTrainingBayArea,
   isTrainingRangeArea,
   LODGE_GROUND_Y,
+  riverHalfWidthAt,
+  SAVANNA_CENTER,
+  SAVANNA_OASIS_CENTER,
+  SWAMP_CENTER,
   WATER_LEVEL,
   WORLD_SIZE,
 } from './terrain';
@@ -48,6 +55,7 @@ export interface WorldHandles {
   outpostColliders: LodgeBoxCollider[];
   outpostInteractTargets: LodgeInteractTarget[];
   outpostFloors: { minX: number; maxX: number; minZ: number; maxZ: number; y: number }[];
+  sampleRenderedTerrainY: (x: number, z: number) => number;
   spookAmbientBirds: () => void;
   updateEnvironment: (
     timeOfDayMinutes: number,
@@ -296,7 +304,7 @@ export function buildWildernessWorld(
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x3a5268);
   // Darker atmospheric linear fog placed strictly behind active draw distance
-  scene.fog = new THREE.Fog(0x3a5268, 185, 305);
+  scene.fog = new THREE.Fog(0x3a5268, 1200, 2600);
 
   // Calibrated outdoor IBL environment (disposing source RoomEnvironment immediately to save VRAM)
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -311,17 +319,18 @@ export function buildWildernessWorld(
   const timeUniform = { value: 0 };
   const qualityUniform = { value: 2.0 };
   const camPosUniform = { value: new THREE.Vector3() };
-  const foliageCullUniform = { value: 92.0 };
+  const foliageCullUniform = { value: 120.0 };
   const waterWaveUniform = { value: 1.0 };
   const atmosUniform = { value: 1.0 };
   const rainWetUniform = { value: 0.0 };
   const cloudCoverUniform = { value: 0.25 };
-  const horizonFogUniform = { value: 0.06 };
-  const drawDistUniform = { value: 190.0 };
+  const horizonFogUniform = { value: 0.0 };
+  const aerialBlurUniform = { value: 0.0 };
+  const drawDistUniform = { value: 360.0 };
   let activeQuality: GraphicsSettings['quality'] = 'high';
   let activeAtmos: GraphicsSettings['atmosphericLighting'] = 'enhanced';
   let activeWater: GraphicsSettings['waterQuality'] = 'reflective';
-  let activeDrawDistance = 190;
+  let activeDrawDistance = 360;
 
   // 1. Bright, Uplifting Global-Illumination Outdoor Lighting Rig
   const hemiLight = new THREE.HemisphereLight(0xa2ccf2, 0x4f4736, 0.52);
@@ -369,7 +378,7 @@ export function buildWildernessWorld(
     uCloudCover: cloudCoverUniform,
     uHorizonFog: horizonFogUniform,
   };
-  const skyGeo = new THREE.SphereGeometry(210, 28, 18);
+  const skyGeo = new THREE.SphereGeometry(360, 32, 20);
   const skyMat = new THREE.ShaderMaterial({
     uniforms: skyUniforms,
     side: THREE.BackSide,
@@ -519,7 +528,7 @@ export function buildWildernessWorld(
   for (let i = 0; i < starCount; i++) {
     const theta = Math.random() * Math.PI * 2;
     const phi = Math.acos(0.15 + Math.random() * 0.85);
-    const r = 195;
+    const r = 325;
     starPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
     starPos[i * 3 + 1] = r * Math.cos(phi);
     starPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
@@ -647,8 +656,8 @@ export function buildWildernessWorld(
           vec3 dayCol = mix(shadowTint, litTint, smoothstep(0.18, 0.85, lum));
           vec3 nightCol = mix(uZenithColor * 0.45, vec3(0.30, 0.36, 0.48), lum * 0.68);
           vec3 finalCol = mix(nightCol, dayCol, smoothstep(0.0, 0.75, uDaylight));
-          // Gentle fade toward distant horizon so flat layers melt cleanly into sky
-          float hFade = 1.0 - smoothstep(260.0, 490.0, vDist);
+          // Gentle fade only at very distant sky edge so horizons remain crystal sharp
+          float hFade = 1.0 - smoothstep(460.0, 920.0, vDist);
           float outAlpha = tex.a * uOpacity * hFade * uAlphaScale;
           if (outAlpha < 0.01) discard;
           gl_FragColor = vec4(finalCol, outAlpha);
@@ -759,11 +768,22 @@ export function buildWildernessWorld(
   const cTrailEarth = new THREE.Color(0x634d36);
   const cShoreSand = new THREE.Color(0x7f7054);
   const cMarshMoss = new THREE.Color(0x31442a);
+  const cSwampMud = new THREE.Color(0x283623);
+  const cSwampHammock = new THREE.Color(0x3f532c);
+  const cSavannaSand = new THREE.Color(0xc79e63);
+  const cSavannaDune = new THREE.Color(0xb6864c);
+  const cSavannaGrass = new THREE.Color(0x9b8e48);
   const cSlateRock = new THREE.Color(0x4e5458);
-  const cAlpineSnow = new THREE.Color(0xcfd8df);
+  const cAlpineGranite = new THREE.Color(0x5b6166);
+  const cAlpineSnow = new THREE.Color(0xdce5ec);
   const cTmp = new THREE.Color();
 
-  const warpAxis = (t: number) => t * (0.56 + 0.44 * t * t);
+  // Uniform-balanced warp gives outer mountain biomes (Glacier Crest Refuge / High Alps) crisp solid triangles
+  const warpAxis = (t: number) => t * (0.84 + 0.16 * t * t);
+  const gridStride = segs + 1;
+  const terrainXs = new Float32Array(gridStride);
+  const terrainZs = new Float32Array(gridStride);
+  const terrainYs = new Float32Array(gridStride * gridStride);
 
   for (let i = 0; i < posAttr.count; i++) {
     const rawX = posAttr.getX(i);
@@ -772,6 +792,11 @@ export function buildWildernessWorld(
     const vz = warpAxis(rawZ / HALF_WORLD) * HALF_WORLD;
     const vy = groundHeightAt(vx, vz);
     posAttr.setXYZ(i, vx, vy, vz);
+    const ix = i % gridStride;
+    const iz = (i - ix) / gridStride;
+    if (iz === 0) terrainXs[ix] = vx;
+    if (ix === 0) terrainZs[iz] = vz;
+    terrainYs[i] = vy;
     // Keep world-space UVs uniform so ground texture never stretches near edges
     uvAttr.setXY(i, vx / WORLD_SIZE + 0.5, vz / WORLD_SIZE + 0.5);
 
@@ -795,13 +820,41 @@ export function buildWildernessWorld(
     const dMarsh = Math.hypot(vx - 25, vz + 315);
     const dPrairie = Math.hypot(vx - 580, vz - 40);
     const dCanyon = Math.hypot(vx + 540, vz - 520);
+    const dSavanna = Math.hypot((vx - SAVANNA_CENTER.x) * 0.88, (vz - SAVANNA_CENTER.z) * 0.94);
+    const dOasis = Math.hypot(vx - SAVANNA_OASIS_CENTER.x, vz - SAVANNA_OASIS_CENTER.z);
+    const dAlps = Math.hypot((vx - HIGH_ALPS_CENTER.x) * 0.9, (vz - HIGH_ALPS_CENTER.z) * 0.95);
+    const dSwamp = Math.hypot((vx - SWAMP_CENTER.x) * 0.88, (vz - SWAMP_CENTER.z) * 0.92);
     const patch = Math.sin(vx * 0.026) * Math.cos(vz * 0.024) * 0.5 + 0.5;
+    const macroVar = Math.sin(vx * 0.011 + 1.2) * Math.cos(vz * 0.013 - 0.7) * 0.5 + 0.5;
 
     if (vy < WATER_LEVEL + 0.72) {
-      cTmp.copy(cShoreSand).lerp(cTrailEarth, dMarsh < 105 ? 0.62 : 0.32);
+      if (dSwamp < 360) {
+        cTmp.copy(cSwampMud).lerp(cMarshMoss, 0.35 + patch * 0.3);
+      } else if (dSavanna < 350) {
+        cTmp.copy(cSavannaSand).lerp(cShoreSand, 0.35);
+      } else {
+        cTmp.copy(cShoreSand).lerp(cTrailEarth, dMarsh < 105 ? 0.62 : 0.32);
+      }
       if (vy < WATER_LEVEL) ao *= 0.84;
-    } else if (vy > 28 && ny > 0.72) {
-      cTmp.copy(cSlateRock).lerp(cAlpineSnow, Math.min(0.92, (vy - 28) / 14));
+    } else if (dAlps < 380 && vy > 22) {
+      // Crisp glaciated High Alps granite faces + dazzling snowcaps on flatter slopes
+      const snowLine = Math.min(1, Math.max(0, (vy - 28) / 18));
+      const slopeSnow = Math.min(1, Math.max(0, (ny - 0.60) * 3.0));
+      cTmp.copy(cAlpineGranite).lerp(cAlpineSnow, snowLine * (0.28 + 0.72 * slopeSnow));
+    } else if (vy > 28 && ny > 0.70) {
+      cTmp.copy(cSlateRock).lerp(cAlpineSnow, Math.min(0.94, (vy - 28) / 14));
+    } else if (dSwamp < 350) {
+      // Lush Everglades bayou hammocks & mossy sawgrass flats
+      cTmp.copy(cSwampMud).lerp(cSwampHammock, Math.min(1, (vy - WATER_LEVEL) * 0.85));
+      if (patch > 0.58) cTmp.lerp(cGoldenMeadow, 0.16);
+    } else if (dSavanna < 365) {
+      // Golden sandy African savanna dunes blending softly into dry scrub grass & oasis rim
+      const edgeBlend = Math.max(0, Math.min(1, 1 - (dSavanna - 220) / 145));
+      const baseSav = cTmp.copy(cSavannaSand).lerp(cSavannaDune, patch * 0.65);
+      if (macroVar > 0.55) baseSav.lerp(cSavannaGrass, 0.42);
+      if (dOasis < 92) baseSav.lerp(cSunMeadow, Math.max(0, 1 - dOasis / 92) * 0.55);
+      if (ny < 0.83) baseSav.lerp(cTrailEarth, 0.6);
+      cTmp.copy(cGoldenMeadow).lerp(baseSav, edgeBlend);
     } else if (dCanyon < 230 && (ny < 0.88 || vy > 13.5)) {
       cTmp.setHex(0x8b5742).lerp(cSlateRock, 0.32);
     } else if (ny < 0.84 || vy > 19) {
@@ -848,6 +901,7 @@ export function buildWildernessWorld(
     shader.uniforms.uRainWet = rainWetUniform;
     shader.uniforms.uFarFogColor = skyUniforms.uFarFogColor;
     shader.uniforms.uDrawDistance = drawDistUniform;
+    shader.uniforms.uAerialBlur = aerialBlurUniform;
     shader.vertexShader =
       `attribute float aTerrainAo;\nvarying vec3 vTerrainWorld;\nvarying vec3 vTerrainNorm;\nvarying float vTerrainAo;\n` +
       shader.vertexShader.replace(
@@ -858,7 +912,7 @@ export function buildWildernessWorld(
         vTerrainAo = aTerrainAo;`
       );
     shader.fragmentShader =
-      `uniform float uQualityTier;\nuniform float uRainWet;\nuniform vec3 uFarFogColor;\nuniform float uDrawDistance;\nvarying vec3 vTerrainWorld;\nvarying vec3 vTerrainNorm;\nvarying float vTerrainAo;\n` +
+      `uniform float uQualityTier;\nuniform float uRainWet;\nuniform vec3 uFarFogColor;\nuniform float uDrawDistance;\nuniform float uAerialBlur;\nvarying vec3 vTerrainWorld;\nvarying vec3 vTerrainNorm;\nvarying float vTerrainAo;\n` +
       `float tHash21(vec2 p) {\n` +
       `  p = fract(p * vec2(123.34, 456.21));\n` +
       `  p += dot(p, p + 45.32);\n` +
@@ -879,18 +933,16 @@ export function buildWildernessWorld(
           '#include <color_fragment>',
           `#include <color_fragment>
           float camDistT = length(vViewPosition);
-          if (uQualityTier > 0.5 && camDistT < 92.0) {
-            float detailFade = smoothstep(92.0, 68.0, camDistT);
-            float nearFade = smoothstep(82.0, 6.0, camDistT);
+          if (uQualityTier > 0.5 && camDistT < 56.0) {
+            float detailFade = smoothstep(56.0, 38.0, camDistT);
+            float nearFade = smoothstep(46.0, 5.0, camDistT);
 
-            // Multi-scale soil loam, grass variation, pebbles & pine-needle forest floor (skipped beyond 92m for high FPS)
+            // Multi-scale soil loam, grass variation & pine-needle forest floor (avoid high-frequency shimmering grain)
             float nMacro = tNoise(vTerrainWorld.xz * 0.21);
             float nMid = tNoise(vTerrainWorld.xz * 0.96);
-            float nFine = uQualityTier > 1.5 ? tNoise(vTerrainWorld.xz * 3.4) : 0.5;
 
-            float organicContrast = (nMacro - 0.5) * 0.16 + (nMid - 0.5) * 0.13 * (0.45 + 0.55 * nearFade);
-            float gritDetail = (nFine - 0.5) * 0.10 * nearFade;
-            vec3 turfShade = diffuseColor.rgb * (1.0 + organicContrast + gritDetail);
+            float organicContrast = (nMacro - 0.5) * 0.16 + (nMid - 0.5) * 0.11 * (0.45 + 0.55 * nearFade);
+            vec3 turfShade = diffuseColor.rgb * (1.0 + organicContrast);
 
             // Forest soil & fallen needle humus patches
             float dryHumus = smoothstep(0.58, 0.88, nMid) * (0.35 + 0.65 * nearFade) * 0.18;
@@ -898,7 +950,7 @@ export function buildWildernessWorld(
 
             // Shoreline mud, wet sand & river pebbles
             float shoreBand = 1.0 - smoothstep(${(WATER_LEVEL - 0.8).toFixed(2)}, ${(WATER_LEVEL + 0.72).toFixed(2)}, vTerrainWorld.y);
-            float pebbleNoise = tNoise(vTerrainWorld.xz * 4.2);
+            float pebbleNoise = camDistT < 30.0 ? tNoise(vTerrainWorld.xz * 1.65) : 0.5;
             vec3 shoreCol = mix(vec3(0.32, 0.28, 0.22), vec3(0.44, 0.41, 0.36), pebbleNoise);
             turfShade = mix(turfShade, shoreCol, shoreBand * 0.45);
 
@@ -919,9 +971,11 @@ export function buildWildernessWorld(
           // Apply terrain valley & gully cavity AO
           diffuseColor.rgb *= mix(0.66, 1.0, vTerrainAo);
 
-          // Darker atmospheric far-fog strictly behind active max draw distance
-          float aerial = smoothstep(uDrawDistance * 0.94, uDrawDistance + 125.0, camDistT) * (1.0 - smoothstep(18.0, 62.0, vTerrainWorld.y) * 0.25);
-          diffuseColor.rgb = mix(diffuseColor.rgb, uFarFogColor, clamp(aerial * 0.44, 0.0, 0.44));`
+          // Gentle far-distance atmospheric depth haze (subtle on clear days, richer in fog/rain/storm)
+          if (uAerialBlur > 0.001) {
+            float aerial = smoothstep(uDrawDistance * 0.85, uDrawDistance + 380.0, camDistT) * uAerialBlur;
+            diffuseColor.rgb = mix(diffuseColor.rgb, uFarFogColor, clamp(aerial, 0.0, 0.68));
+          }`
         )
         .replace(
           '#include <roughnessmap_fragment>',
@@ -937,8 +991,9 @@ export function buildWildernessWorld(
   terrainMesh.receiveShadow = true;
   scene.add(terrainMesh);
 
-  // 4. Crystal-Clear Transparent & Reflective Water with Depth-Based Clarity & Shoreline Meniscus
-  const waterSegs = profile.waterSegs;
+  // 4. Remodeled High-Fidelity Physical Water: Multi-Octave Gerstner Waves, Analytical Slope Normals,
+  //    Biome-Aware Depth Absorption (Alpine Teal / Oasis Amber / Everglades Tannin Bayou), Caustics & Shoreline Foam
+  const waterSegs = Math.min(112, Math.max(48, profile.waterSegs));
   const waterGeo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, waterSegs, waterSegs);
   waterGeo.rotateX(-Math.PI / 2);
   const wPos = waterGeo.attributes.position as THREE.BufferAttribute;
@@ -953,32 +1008,30 @@ export function buildWildernessWorld(
     wUv.setXY(i, wx / WORLD_SIZE + 0.5, wz / WORLD_SIZE + 0.5);
     const inBasin =
       isDesignatedWaterBasin(wx, wz) ||
-      isDesignatedWaterBasin(wx + 4, wz) ||
-      isDesignatedWaterBasin(wx - 4, wz) ||
-      isDesignatedWaterBasin(wx, wz + 4) ||
-      isDesignatedWaterBasin(wx, wz - 4);
+      isDesignatedWaterBasin(wx + 5, wz) ||
+      isDesignatedWaterBasin(wx - 5, wz) ||
+      isDesignatedWaterBasin(wx, wz + 5) ||
+      isDesignatedWaterBasin(wx, wz - 5);
     if (!inBasin) {
       waterDepth[i] = -1.0;
     } else {
       const d0 = WATER_LEVEL - groundHeightAt(wx, wz);
-      const d1 = WATER_LEVEL - groundHeightAt(wx + 3.5, wz);
-      const d2 = WATER_LEVEL - groundHeightAt(wx - 3.5, wz);
-      const d3 = WATER_LEVEL - groundHeightAt(wx, wz + 3.5);
-      const d4 = WATER_LEVEL - groundHeightAt(wx, wz - 3.5);
-      waterDepth[i] = Math.max(d0, Math.min(0.35, Math.max(d1, d2, d3, d4)));
+      const d1 = WATER_LEVEL - groundHeightAt(wx + 4.0, wz);
+      const d2 = WATER_LEVEL - groundHeightAt(wx - 4.0, wz);
+      const d3 = WATER_LEVEL - groundHeightAt(wx, wz + 4.0);
+      const d4 = WATER_LEVEL - groundHeightAt(wx, wz - 4.0);
+      waterDepth[i] = Math.max(d0, Math.min(0.45, Math.max(d1, d2, d3, d4)));
     }
   }
   waterGeo.setAttribute('aWaterDepth', new THREE.BufferAttribute(waterDepth, 1));
 
   const waterMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.07,
-    metalness: 0.08,
-    normalMap: textures.waterNormal,
-    normalScale: new THREE.Vector2(0.42, 0.42),
+    roughness: 0.04,
+    metalness: 0.14,
     transparent: true,
     depthWrite: false,
-    side: THREE.DoubleSide,
+    side: THREE.FrontSide,
   });
   waterMat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = timeUniform;
@@ -988,77 +1041,125 @@ export function buildWildernessWorld(
     shader.uniforms.uSunDir = skyUniforms.uSunDir;
     shader.uniforms.uSunColor = skyUniforms.uSunColor;
     shader.uniforms.uDaylight = skyUniforms.uDaylight;
+    shader.uniforms.uWind = windUniform;
 
     shader.vertexShader =
-      `uniform float uTime;\nuniform float uWaterWaves;\nattribute float aWaterDepth;\nvarying float vWaterDepth;\nvarying vec3 vWaterWorldPos;\n` +
+      `uniform float uTime;\nuniform float uWaterWaves;\nuniform float uWind;\nattribute float aWaterDepth;\nvarying float vWaterDepth;\nvarying vec3 vWaterWorldPos;\nvarying float vWaveCrest;\n` +
       shader.vertexShader.replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vWaterDepth = aWaterDepth;
+        float wCrest = 0.0;
         if (uWaterWaves > 0.5 && aWaterDepth > 0.0) {
-          float waveScale = smoothstep(0.0, 0.6, aWaterDepth);
-          transformed.y += (sin(position.x * 0.18 + uTime * 1.45) * 0.032 + cos(position.z * 0.21 + uTime * 1.15) * 0.032) * waveScale;
+          float waveScale = smoothstep(0.0, 0.9, aWaterDepth) * (0.7 + clamp(uWind, 0.0, 12.0) * 0.08);
+          vec2 wp = position.xz;
+          float w1 = sin(dot(wp, vec2(0.14, 0.09)) + uTime * 1.45);
+          float w2 = sin(dot(wp, vec2(-0.11, 0.17)) + uTime * 1.18);
+          float w3 = sin(dot(wp, vec2(0.29, -0.21)) + uTime * 2.15);
+          float dy = (w1 * 0.055 + w2 * 0.042 + w3 * 0.018) * waveScale;
+          transformed.y += dy;
+          wCrest = clamp((w1 + w2 * 0.8 + w3 * 0.4) * 0.45 + 0.25, 0.0, 1.0) * waveScale;
         }
+        vWaveCrest = wCrest;
         vWaterWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
       );
 
     shader.fragmentShader =
-      `uniform float uTime;\nuniform float uWaterWaves;\nuniform vec3 uHorizonColor;\nuniform vec3 uZenithColor;\nuniform vec3 uSunDir;\nuniform vec3 uSunColor;\nuniform float uDaylight;\nvarying float vWaterDepth;\nvarying vec3 vWaterWorldPos;\n` +
+      `uniform float uTime;\nuniform float uWaterWaves;\nuniform vec3 uHorizonColor;\nuniform vec3 uZenithColor;\nuniform vec3 uSunDir;\nuniform vec3 uSunColor;\nuniform float uDaylight;\nvarying float vWaterDepth;\nvarying vec3 vWaterWorldPos;\nvarying float vWaveCrest;\n` +
+      `float wHash(vec2 p) { p = fract(p * vec2(127.1, 311.7)); p += dot(p, p + 34.5); return fract(p.x * p.y); }\n` +
+      `float wNoise(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(wHash(i), wHash(i + vec2(1.0, 0.0)), f.x), mix(wHash(i + vec2(0.0, 1.0)), wHash(i + vec2(1.0, 1.0)), f.x), f.y); }\n` +
       shader.fragmentShader.replace(
         '#include <color_fragment>',
         `#include <color_fragment>
         if (vWaterDepth < -0.35) discard;
         float depth = max(0.0, vWaterDepth);
-        float shallowMask = 1.0 - exp(-depth * 1.15);
+        float shallowMask = 1.0 - exp(-depth * 0.92);
+        float deepMask = smoothstep(0.65, 3.9, depth);
 
-        // Analytical multi-directional capillary ripple normal for sky Fresnel & sun sparkle
-        float rX = sin(vWaterWorldPos.x * 1.4 + uTime * 1.6) * 0.045 + cos(vWaterWorldPos.z * 2.1 - uTime * 1.3) * 0.035;
-        float rZ = cos(vWaterWorldPos.z * 1.5 + uTime * 1.4) * 0.045 - sin(vWaterWorldPos.x * 1.9 + uTime * 1.1) * 0.035;
-        vec3 waterN = normalize(vec3(rX * uWaterWaves, 1.0, rZ * uWaterWaves));
+        // Multi-octave rotated capillary wave slopes for crisp glassy sky/sun reflections
+        vec2 wp = vWaterWorldPos.xz;
+        float t = uTime;
+        float dHx = cos(dot(wp, vec2(0.14, 0.09)) + t * 1.45) * 0.048
+                  + cos(dot(wp, vec2(-0.11, 0.17)) + t * 1.18) * (-0.032)
+                  + cos(dot(wp, vec2(0.68, 0.42)) + t * 2.25) * 0.038
+                  + cos(dot(wp, vec2(-0.54, 0.88)) - t * 1.92) * (-0.028)
+                  + sin(dot(wp, vec2(1.92, -1.35)) + t * 3.1) * 0.022;
+        float dHz = cos(dot(wp, vec2(0.14, 0.09)) + t * 1.45) * 0.030
+                  + cos(dot(wp, vec2(-0.11, 0.17)) + t * 1.18) * 0.048
+                  + cos(dot(wp, vec2(0.68, 0.42)) + t * 2.25) * 0.024
+                  + cos(dot(wp, vec2(-0.54, 0.88)) - t * 1.92) * 0.042
+                  + cos(dot(wp, vec2(1.64, 1.88)) - t * 2.75) * 0.020;
+        vec3 waterN = normalize(vec3(-dHx * (0.45 + 0.85 * uWaterWaves), 1.0, -dHz * (0.45 + 0.85 * uWaterWaves)));
         vec3 viewDirW = normalize(cameraPosition - vWaterWorldPos);
+        vec3 sunD = normalize(uSunDir);
 
-        // Animated underwater caustic shimmer visible through clear shallows
-        float causticA = sin(vWaterWorldPos.x * 0.85 + vWaterWorldPos.z * 0.65 + uTime * 1.15);
-        float causticB = cos(vWaterWorldPos.x * 0.62 - vWaterWorldPos.z * 0.92 - uTime * 0.95);
-        float causticShallows = pow(max(0.0, (causticA + causticB) * 0.5), 2.0) * (1.0 - smoothstep(0.4, 2.8, depth)) * uDaylight;
+        // Biome-aware optical absorption tint
+        float distSwamp = length((wp - vec2(${SWAMP_CENTER.x.toFixed(1)}, ${SWAMP_CENTER.z.toFixed(1)})) * vec2(0.88, 0.92));
+        float swampBlend = 1.0 - smoothstep(260.0, 380.0, distSwamp);
+        float distOasis = length(wp - vec2(${SAVANNA_OASIS_CENTER.x.toFixed(1)}, ${SAVANNA_OASIS_CENTER.z.toFixed(1)}));
+        float oasisBlend = 1.0 - smoothstep(42.0, 74.0, distOasis);
 
-        // True Fresnel sky reflection + rich multi-depth alpine water tint (single-pass for high FPS)
-        float fresnel = mix(0.08, 0.92, pow(1.0 - max(0.0, dot(waterN, viewDirW)), 3.4));
-        float deepMask = smoothstep(0.6, 3.6, depth);
-        vec3 shallowTint = vec3(0.18, 0.44, 0.42);
-        vec3 midTint = vec3(0.06, 0.23, 0.28);
-        vec3 abyssTint = vec3(0.025, 0.11, 0.16);
-        vec3 bodyCol = mix(mix(shallowTint, midTint, shallowMask), abyssTint, deepMask) + vec3(0.16, 0.38, 0.36) * causticShallows * 0.56;
-        vec3 skyRefl = mix(uHorizonColor * 0.96, uZenithColor * 1.12, 0.32 + 0.48 * fresnel);
+        vec3 shallowTint = mix(vec3(0.14, 0.50, 0.48), vec3(0.24, 0.31, 0.16), swampBlend);
+        shallowTint = mix(shallowTint, vec3(0.32, 0.49, 0.36), oasisBlend * 0.65);
+        vec3 midTint = mix(vec3(0.04, 0.25, 0.34), vec3(0.10, 0.18, 0.11), swampBlend);
+        vec3 abyssTint = mix(vec3(0.015, 0.095, 0.175), vec3(0.035, 0.075, 0.045), swampBlend);
 
-        vec3 sunHalf = normalize(normalize(uSunDir) + viewDirW);
-        float sparkle = pow(max(0.0, dot(waterN, sunHalf)), 150.0) * uDaylight * 0.95;
+        // Animated dual-layer interference caustics gleaming across clear shallows (skip deep/low-water pixels)
+        float caust = 0.0;
+        float causticVis = 0.0;
+        if (uWaterWaves > 0.5 && depth < 2.8 && uDaylight > 0.05) {
+          vec2 cUv1 = wp * 0.52 + vec2(t * 0.24, -t * 0.17) + waterN.xz * 0.45;
+          vec2 cUv2 = wp * 0.71 + vec2(-t * 0.19, t * 0.28) - waterN.xz * 0.38;
+          caust = pow(abs(sin(wNoise(cUv1) * 6.283 + t * 0.6) * sin(wNoise(cUv2) * 6.283 - t * 0.5)), 0.75);
+          causticVis = caust * (1.0 - smoothstep(0.25, 2.75, depth)) * (1.0 - swampBlend * 0.68) * uDaylight;
+        }
 
-        // Subtle animated shoreline meniscus ripple right at the water edge
-        float shoreWave = sin(depth * 24.0 - uTime * 2.3) * 0.5 + 0.5;
-        float shoreFoam = (1.0 - smoothstep(0.01, 0.22, depth)) * smoothstep(0.0, 0.03, depth) * (0.28 + 0.32 * shoreWave);
+        vec3 bodyCol = mix(mix(shallowTint, midTint, shallowMask), abyssTint, deepMask)
+                     + vec3(0.24, 0.54, 0.52) * causticVis * 0.42;
+
+        // Crisp physical Fresnel sky + sunlit cloud reflection
+        float nDotV = max(0.001, dot(waterN, viewDirW));
+        float fresnel = clamp(0.04 + 0.96 * pow(1.0 - nDotV, 4.0), 0.04, 0.95);
+        vec3 reflDir = reflect(-viewDirW, waterN);
+        float skyPitch = clamp(reflDir.y, 0.0, 1.0);
+        vec3 skyRefl = mix(uHorizonColor * 1.04, uZenithColor * 1.06, pow(skyPitch, 0.65));
+        float reflCloud = smoothstep(0.46, 0.78, wNoise(reflDir.xz / max(0.15, reflDir.y + 0.12) * 0.8 + t * 0.015));
+        skyRefl = mix(skyRefl, vec3(0.95, 0.96, 0.98) * (0.28 + 0.72 * uDaylight), reflCloud * 0.28 * skyPitch);
+
+        // Dual specular sun glitter path: tight blinding diamond glint + broad warm sheen
+        vec3 sunHalf = normalize(sunD + viewDirW);
+        float hDot = max(0.0, dot(waterN, sunHalf));
+        float specTight = pow(hDot, 360.0) * 1.9 * uDaylight;
+        float specBroad = pow(hDot, 42.0) * 0.24 * uDaylight;
+
+        // Crisp multi-band shoreline lapping foam + subtle open-water crest sheen
+        float foamNoise = wNoise(wp * 1.45 + vec2(t * 0.18, -t * 0.14));
+        float shoreWave1 = sin(depth * 22.0 - t * 2.6 + foamNoise * 2.2) * 0.5 + 0.5;
+        float shoreWave2 = sin(depth * 13.0 - t * 1.7 - foamNoise * 1.8) * 0.5 + 0.5;
+        float edgeZone = (1.0 - smoothstep(0.01, 0.44, depth)) * smoothstep(0.0, 0.035, depth);
+        float shoreFoam = edgeZone * smoothstep(0.46, 0.86, shoreWave1 * 0.65 + shoreWave2 * 0.35 + foamNoise * 0.24);
+        float crestFoam = smoothstep(0.76, 1.0, vWaveCrest) * foamNoise * 0.16 * uWaterWaves;
 
         if (cameraPosition.y < ${(WATER_LEVEL - 0.04).toFixed(2)}) {
-          // Looking UP from underneath the water surface (Snell's window shimmer instead of back-face clipping!)
           float upDot = clamp(-viewDirW.y, 0.0, 1.0);
           float snell = smoothstep(0.28, 0.85, upDot);
-          float caustic = 0.5 + 0.5 * sin(vWaterWorldPos.x * 1.1 + uTime * 1.7) * cos(vWaterWorldPos.z * 1.2 - uTime * 1.4);
-          vec3 underCol = mix(vec3(0.05, 0.22, 0.29), mix(uHorizonColor, vec3(0.42, 0.82, 0.84), 0.45), snell * 0.78);
-          diffuseColor.rgb = underCol + vec3(0.18, 0.42, 0.44) * caustic * 0.36 * uDaylight;
-          diffuseColor.a = mix(0.92, 0.45, snell);
+          vec3 underCol = mix(vec3(0.04, 0.20, 0.27), mix(uHorizonColor, vec3(0.42, 0.82, 0.84), 0.45), snell * 0.82);
+          diffuseColor.rgb = underCol + vec3(0.18, 0.48, 0.48) * caust * 0.42 * uDaylight;
+          diffuseColor.a = mix(0.92, 0.40, snell);
         } else {
-          diffuseColor.rgb = mix(bodyCol, skyRefl, fresnel * 0.68) + uSunColor * sparkle + vec3(0.76, 0.85, 0.89) * shoreFoam;
+          vec3 foamCol = mix(vec3(0.84, 0.90, 0.92), vec3(0.68, 0.72, 0.60), swampBlend * 0.55) * (0.35 + 0.65 * uDaylight);
+          vec3 waterSurface = mix(bodyCol, skyRefl, fresnel * 0.78) + uSunColor * (specTight + specBroad);
+          diffuseColor.rgb = mix(waterSurface, foamCol, clamp(shoreFoam * 0.85 + crestFoam, 0.0, 0.88));
 
-          // Rich depth-based transparency in one pass (avoids triple full-world overdraw)
-          float edgeFeather = smoothstep(-0.18, 0.14, vWaterDepth);
-          float baseAlpha = mix(0.32, 0.90, max(shallowMask, deepMask * 0.92));
-          diffuseColor.a = edgeFeather * clamp(mix(baseAlpha, 0.96, fresnel * 0.58) + shoreFoam * 0.22, 0.16, 0.96);
+          float edgeFeather = smoothstep(-0.14, 0.10, vWaterDepth);
+          float baseAlpha = mix(0.26, mix(0.86, 0.94, swampBlend), max(shallowMask, deepMask));
+          diffuseColor.a = edgeFeather * clamp(mix(baseAlpha, 0.97, fresnel * 0.62) + shoreFoam * 0.35, 0.18, 0.97);
         }`
       );
   };
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.position.y = WATER_LEVEL;
-  waterMesh.receiveShadow = true;
+  waterMesh.receiveShadow = false;
   waterMesh.renderOrder = 2;
   scene.add(waterMesh);
 
@@ -1314,21 +1415,24 @@ export function buildWildernessWorld(
   const birchTrunkInstances: PlacedInstance[] = [];
   const birchCrownInstances: PlacedInstance[] = [];
 
-  for (let i = 0; i < 6800; i++) {
+  for (let i = 0; i < 8200; i++) {
     const angle = Math.random() * Math.PI * 2;
-    const dist = 38 + Math.sqrt(Math.random()) * 955;
+    const dist = 38 + Math.sqrt(Math.random()) * 1450;
     const tx = Math.cos(angle) * dist;
     const tz = Math.sin(angle) * dist;
-    if (Math.abs(tx) > HALF_WORLD - 45 || Math.abs(tz) > HALF_WORLD - 45) continue;
+    if (Math.abs(tx) > HALF_WORLD - 60 || Math.abs(tz) > HALF_WORLD - 60) continue;
 
     if (Math.hypot(tx, tz) < 35) continue;
-    if (isTrainingBayArea(tx, tz) || isTrainingRangeArea(tx, tz)) continue;
+    if (isTrainingBayArea(tx, tz) || isTrainingRangeArea(tx, tz) || isHarbourArea(tx, tz)) continue;
+    // Keep Golden Savanna & Everglades Bayou open for their signature Acacia & Bald Cypress trees!
+    if (Math.hypot((tx - SAVANNA_CENTER.x) * 0.88, (tz - SAVANNA_CENTER.z) * 0.94) < 320) continue;
+    if (Math.hypot((tx - SWAMP_CENTER.x) * 0.88, (tz - SWAMP_CENTER.z) * 0.92) < 310) continue;
     if (OUTPOST_LOCATIONS.some((op) => Math.hypot(tx - op.x, tz - op.z) < 14)) continue;
     if (distanceToTrail(tx, tz) < 4.8) continue;
-    if (distanceToRiver(tx, tz) < 13) continue;
+    if (distanceToRiver(tx, tz) < riverHalfWidthAt(tx) + 2.2) continue;
 
     const ty = groundHeightAt(tx, tz);
-    if (ty < WATER_LEVEL + 0.55 || ty > 26.5) continue;
+    if (ty < WATER_LEVEL + 0.55 || ty > 28.5) continue;
     const [, ny] = groundNormalAt(tx, tz);
     if (ny < 0.81) continue;
 
@@ -1456,7 +1560,7 @@ export function buildWildernessWorld(
     receiveShadow: true,
   });
   const pineCanopyChunks = createSpatialChunks(scene, pineCanopyHighGeo, pineLeafMat, pineCanopyInstances, 14, {
-    castShadow: !isSoftwareGl,
+    castShadow: false,
     receiveShadow: true,
     hasColor: true,
   });
@@ -1537,7 +1641,173 @@ export function buildWildernessWorld(
     receiveShadow: true,
   });
   const birchCrownChunks = createSpatialChunks(scene, birchCrownHighGeo, birchLeafMat, birchCrownInstances, 14, {
+    castShadow: false,
+    receiveShadow: true,
+    hasColor: true,
+  });
+
+  // 6b. Golden Savanna Flat-Top Acacia Trees & Everglades Flared Bald Cypress Trees
+  const acaciaTrunkParts: THREE.BufferGeometry[] = [];
+  const aBase = new THREE.CylinderGeometry(0.18, 0.34, 2.8, 10);
+  aBase.rotateZ(0.08);
+  aBase.translate(0.1, 1.4, 0);
+  acaciaTrunkParts.push(aBase);
+  const aBranches: [number, number, number, number, number, number, number][] = [
+    [0.08, 0.14, 2.8, -0.78, 0.25, 0.92, 3.6],
+    [0.08, 0.14, 2.9, 0.72, -0.35, -0.88, 3.65],
+    [0.07, 0.13, 2.6, 0.12, 1.12, 0.15, 3.7],
+    [0.07, 0.12, 2.5, -0.18, -1.16, -0.25, 3.55],
+  ];
+  for (const [rt, rb, len, rz, rx, tx, ty] of aBranches) {
+    const br = new THREE.CylinderGeometry(rt, rb, len, 8);
+    br.rotateZ(rz);
+    br.rotateX(rx);
+    br.translate(tx, ty, rx * 0.8);
+    acaciaTrunkParts.push(br);
+  }
+  const acaciaTrunkGeo = safeMerge(acaciaTrunkParts, true);
+  acaciaTrunkParts.forEach((g) => g.dispose());
+
+  const acaciaCrownParts: THREE.BufferGeometry[] = [];
+  const aDiscs: [number, number, number, number, number][] = [
+    [0, 4.95, 0, 3.8, 0.72],
+    [2.1, 4.65, 0.5, 2.4, 0.58],
+    [-2.0, 4.7, -0.45, 2.5, 0.56],
+    [0.3, 4.85, 1.9, 2.1, 0.54],
+    [-0.4, 4.75, -1.85, 2.15, 0.54],
+  ];
+  for (const [dx, dy, dz, r, sy] of aDiscs) {
+    const disc = new THREE.IcosahedronGeometry(r, 1);
+    disc.scale(1, sy / r, 1);
+    disc.translate(dx, dy, dz);
+    acaciaCrownParts.push(disc);
+  }
+  const acaciaCrownGeo = safeMerge(acaciaCrownParts, true);
+  acaciaCrownParts.forEach((g) => g.dispose());
+
+  const acaciaTrunkMat = new THREE.MeshStandardMaterial({
+    map: textures.bark,
+    normalMap: textures.barkNormal,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    color: 0x5c4734,
+    roughness: 0.94,
+  });
+  const acaciaLeafMat = new THREE.MeshStandardMaterial({
+    map: textures.foliageLeaf,
+    color: 0x6f7c3c,
+    roughness: 0.82,
+    alphaTest: 0.25,
+    side: THREE.DoubleSide,
+  });
+  applyWindSway(acaciaLeafMat, 0.032, 0.75, 5.2);
+
+  const acaciaTrunkInstances: PlacedInstance[] = [];
+  const acaciaCrownInstances: PlacedInstance[] = [];
+  for (let i = 0; i < 420 && acaciaTrunkInstances.length < 135; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const rad = 28 + Math.sqrt(Math.random()) * 290;
+    const ax = SAVANNA_CENTER.x + Math.cos(ang) * rad;
+    const az = SAVANNA_CENTER.z + Math.sin(ang) * rad;
+    if (OUTPOST_LOCATIONS.some((op) => Math.hypot(ax - op.x, az - op.z) < 16)) continue;
+    const ay = groundHeightAt(ax, az);
+    if (ay < WATER_LEVEL + 0.45) continue;
+    const sc = 0.88 + Math.random() * 0.65;
+    dummy.position.set(ax, ay - 0.14, az);
+    dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
+    dummy.scale.setScalar(sc);
+    dummy.updateMatrix();
+    const mat4 = dummy.matrix.clone();
+    const tint = new THREE.Color().setHSL(0.18 + Math.random() * 0.07, 0.36, 0.33 + Math.random() * 0.08);
+    acaciaTrunkInstances.push({ matrix: mat4, x: ax, z: az });
+    acaciaCrownInstances.push({ matrix: mat4, color: tint, x: ax, z: az });
+    treeObstacles.push({ x: ax, z: az, radius: 0.5 * sc });
+  }
+  const acaciaTrunkChunks = createSpatialChunks(scene, acaciaTrunkGeo, acaciaTrunkMat, acaciaTrunkInstances, 10, {
     castShadow: !isSoftwareGl,
+    receiveShadow: true,
+  });
+  const acaciaCrownChunks = createSpatialChunks(scene, acaciaCrownGeo, acaciaLeafMat, acaciaCrownInstances, 10, {
+    castShadow: false,
+    receiveShadow: true,
+    hasColor: true,
+  });
+
+  // Everglades Bald Cypress Trees (dramatically flared fluted buttresses rising out of water & hammocks!)
+  const cypParts: THREE.BufferGeometry[] = [];
+  const cypShaft = new THREE.CylinderGeometry(0.16, 0.38, 7.6, 12);
+  cypShaft.translate(0, 3.8, 0);
+  const cypButtress = new THREE.CylinderGeometry(0.36, 0.92, 2.5, 12);
+  cypButtress.translate(0, 0.85, 0);
+  cypParts.push(cypShaft, cypButtress);
+  for (let k = 0; k < 5; k++) {
+    const ka = (k / 5) * Math.PI * 2;
+    const knee = new THREE.ConeGeometry(0.13, 0.82, 7);
+    knee.translate(Math.cos(ka) * 1.18, 0.32, Math.sin(ka) * 1.18);
+    cypParts.push(knee);
+  }
+  const cypressTrunkGeo = safeMerge(cypParts, true);
+  cypParts.forEach((g) => g.dispose());
+
+  const cypCrownParts: THREE.BufferGeometry[] = [];
+  const cypLayers: [number, number, number, number, number][] = [
+    [0, 6.2, 0, 2.55, 1.35],
+    [1.1, 6.8, 0.7, 1.75, 1.05],
+    [-1.2, 6.9, -0.6, 1.85, 1.1],
+    [0.2, 7.8, -0.3, 1.65, 1.15],
+  ];
+  for (const [cx, cy, cz, r, sy] of cypLayers) {
+    const lobe = new THREE.IcosahedronGeometry(r, 1);
+    lobe.scale(1, sy / r, 1);
+    lobe.translate(cx, cy, cz);
+    cypCrownParts.push(lobe);
+  }
+  const cypressCrownGeo = safeMerge(cypCrownParts, true);
+  cypCrownParts.forEach((g) => g.dispose());
+
+  const cypressTrunkMat = new THREE.MeshStandardMaterial({
+    map: textures.bark,
+    normalMap: textures.barkNormal,
+    normalScale: new THREE.Vector2(0.82, 0.82),
+    color: 0x574c42,
+    roughness: 0.94,
+  });
+  const cypressLeafMat = new THREE.MeshStandardMaterial({
+    map: textures.foliageLeaf,
+    color: 0xffffff,
+    roughness: 0.82,
+    alphaTest: 0.25,
+    side: THREE.DoubleSide,
+  });
+  applyWindSway(cypressLeafMat, 0.045, 0.85, 8.2);
+
+  const cypressTrunkInstances: PlacedInstance[] = [];
+  const cypressCrownInstances: PlacedInstance[] = [];
+  for (let i = 0; i < 680 && cypressTrunkInstances.length < 220; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const rad = 18 + Math.sqrt(Math.random()) * 310;
+    const cx = SWAMP_CENTER.x + Math.cos(ang) * rad;
+    const cz = SWAMP_CENTER.z + Math.sin(ang) * rad;
+    if (OUTPOST_LOCATIONS.some((op) => Math.hypot(cx - op.x, cz - op.z) < 16)) continue;
+    const cy = groundHeightAt(cx, cz);
+    // Bald cypresses thrive both on hammocks and standing right inside shallow bayou water!
+    if (cy < WATER_LEVEL - 1.15 || cy > WATER_LEVEL + 2.8) continue;
+    const sc = 0.86 + Math.random() * 0.72;
+    dummy.position.set(cx, Math.max(cy - 0.35, WATER_LEVEL - 1.1), cz);
+    dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
+    dummy.scale.setScalar(sc);
+    dummy.updateMatrix();
+    const mat4 = dummy.matrix.clone();
+    const tint = new THREE.Color().setHSL(0.28 + Math.random() * 0.06, 0.28, 0.27 + Math.random() * 0.08);
+    cypressTrunkInstances.push({ matrix: mat4, x: cx, z: cz });
+    cypressCrownInstances.push({ matrix: mat4, color: tint, x: cx, z: cz });
+    treeObstacles.push({ x: cx, z: cz, radius: 0.72 * sc });
+  }
+  const cypressTrunkChunks = createSpatialChunks(scene, cypressTrunkGeo, cypressTrunkMat, cypressTrunkInstances, 10, {
+    castShadow: !isSoftwareGl,
+    receiveShadow: true,
+  });
+  const cypressCrownChunks = createSpatialChunks(scene, cypressCrownGeo, cypressLeafMat, cypressCrownInstances, 10, {
+    castShadow: false,
     receiveShadow: true,
     hasColor: true,
   });
@@ -1561,14 +1831,14 @@ export function buildWildernessWorld(
     roughness: 0.88,
   });
   const rockInstances: PlacedInstance[] = [];
-  const rockCount = 880;
+  const rockCount = 1120;
   for (let i = 0; i < rockCount * 2 && rockInstances.length < rockCount; i++) {
     const a = Math.random() * Math.PI * 2;
-    const dist = 24 + Math.sqrt(Math.random()) * 945;
+    const dist = 24 + Math.sqrt(Math.random()) * 1440;
     const rx = Math.cos(a) * dist;
     const rz = Math.sin(a) * dist;
     if (OUTPOST_LOCATIONS.some((op) => Math.hypot(rx - op.x, rz - op.z) < 12)) continue;
-    if (isTrainingBayArea(rx, rz) || isTrainingRangeArea(rx, rz)) continue;
+    if (isTrainingBayArea(rx, rz) || isTrainingRangeArea(rx, rz) || isHarbourArea(rx, rz)) continue;
     const ry = groundHeightAt(rx, rz);
     if (ry < WATER_LEVEL - 0.25) continue;
     const s = 0.65 + Math.random() * 2.2;
@@ -1621,7 +1891,7 @@ export function buildWildernessWorld(
     const lx = Math.cos(a) * dist;
     const lz = Math.sin(a) * dist;
     if (OUTPOST_LOCATIONS.some((op) => Math.hypot(lx - op.x, lz - op.z) < 12)) continue;
-    if (isTrainingBayArea(lx, lz) || isTrainingRangeArea(lx, lz)) continue;
+    if (isTrainingBayArea(lx, lz) || isTrainingRangeArea(lx, lz) || isHarbourArea(lx, lz)) continue;
     const ly = groundHeightAt(lx, lz);
     if (ly < WATER_LEVEL + 0.5 || ly > 19) continue;
     dummy.position.set(lx, ly + 0.14, lz);
@@ -1655,7 +1925,7 @@ export function buildWildernessWorld(
     const sx = Math.cos(a) * dist;
     const sz = Math.sin(a) * dist;
     if (OUTPOST_LOCATIONS.some((op) => Math.hypot(sx - op.x, sz - op.z) < 11)) continue;
-    if (isTrainingBayArea(sx, sz) || isTrainingRangeArea(sx, sz)) continue;
+    if (isTrainingBayArea(sx, sz) || isTrainingRangeArea(sx, sz) || isHarbourArea(sx, sz)) continue;
     if (distanceToTrail(sx, sz) < 3.0) continue;
     const sy = groundHeightAt(sx, sz);
     if (sy < WATER_LEVEL + 0.45 || sy > 20) continue;
@@ -1712,26 +1982,30 @@ export function buildWildernessWorld(
   });
   applyWindSway(bushMat, 0.068, 0.82, 0.9);
   const bushInstances: PlacedInstance[] = [];
-  const bushCount = 2100;
+  const bushCount = 2000;
   for (let i = 0; i < bushCount * 2 && bushInstances.length < bushCount; i++) {
     const a = Math.random() * Math.PI * 2;
-    const dist = 22 + Math.sqrt(Math.random()) * 920;
+    const dist = 22 + Math.sqrt(Math.random()) * 1400;
     const bx = Math.cos(a) * dist;
     const bz = Math.sin(a) * dist;
     if (OUTPOST_LOCATIONS.some((op) => Math.hypot(bx - op.x, bz - op.z) < 11)) continue;
-    if (isTrainingBayArea(bx, bz) || isTrainingRangeArea(bx, bz)) continue;
+    if (isTrainingBayArea(bx, bz) || isTrainingRangeArea(bx, bz) || isHarbourArea(bx, bz)) continue;
     if (distanceToTrail(bx, bz) < 3.4) continue;
+    if (distanceToRiver(bx, bz) < riverHalfWidthAt(bx) + 1.0) continue;
     const by = groundHeightAt(bx, bz);
-    if (by < WATER_LEVEL + 0.25 || by > 21) continue;
-    const s = 0.65 + Math.random() * 0.92;
+    if (by < WATER_LEVEL + 0.25 || by > 24) continue;
+    const inSavannaB = Math.hypot((bx - SAVANNA_CENTER.x) * 0.88, (bz - SAVANNA_CENTER.z) * 0.94) < 320;
+    const s = (0.7 + Math.random() * 1.02) * (inSavannaB ? 0.88 : 1.0);
     dummy.position.set(bx, by - 0.08, bz);
     dummy.rotation.set(0, Math.random() * 6.28, 0);
-    dummy.scale.set(s * 1.15, s * 0.85, s * 1.15);
+    dummy.scale.set(s * 1.2, s * 0.88, s * 1.2);
     dummy.updateMatrix();
-    const tint = new THREE.Color().setHSL(0.24 + Math.random() * 0.06, 0.34, 0.27 + Math.random() * 0.09);
+    const tint = inSavannaB
+      ? new THREE.Color().setHSL(0.15 + Math.random() * 0.05, 0.36, 0.30 + Math.random() * 0.08)
+      : new THREE.Color().setHSL(0.24 + Math.random() * 0.07, 0.36, 0.26 + Math.random() * 0.09);
     bushInstances.push({ matrix: dummy.matrix.clone(), color: tint, x: bx, z: bz });
   }
-  const bushChunks = createSpatialChunks(scene, bushHighGeo, bushMat, bushInstances, 14, {
+  const bushChunks = createSpatialChunks(scene, bushHighGeo, bushMat, bushInstances, 16, {
     castShadow: false,
     receiveShadow: true,
     hasColor: true,
@@ -1747,14 +2021,14 @@ export function buildWildernessWorld(
   });
   applyWindSway(fernMat, 0.14, 0.88, 0.5);
   const fernInstances: PlacedInstance[] = [];
-  const fernCount = 3200;
+  const fernCount = 1900;
   for (let i = 0; i < fernCount * 2 && fernInstances.length < fernCount; i++) {
     const a = Math.random() * Math.PI * 2;
     const dist = 20 + Math.sqrt(Math.random()) * 850;
     const fx = Math.cos(a) * dist;
     const fz = Math.sin(a) * dist;
     if (OUTPOST_LOCATIONS.some((op) => Math.hypot(fx - op.x, fz - op.z) < 9)) continue;
-    if (isTrainingBayArea(fx, fz) || isTrainingRangeArea(fx, fz)) continue;
+    if (isTrainingBayArea(fx, fz) || isTrainingRangeArea(fx, fz) || isHarbourArea(fx, fz)) continue;
     if (distanceToTrail(fx, fz) < 2.8) continue;
     const fy = groundHeightAt(fx, fz);
     if (fy < WATER_LEVEL + 0.3 || fy > 19) continue;
@@ -1808,36 +2082,45 @@ export function buildWildernessWorld(
 
   const grassInstances: PlacedInstance[] = [];
   const wildInstances: PlacedInstance[] = [];
-  const grassCount = profile.isLowEnd ? 13000 : 25500;
-  const wildCount = profile.isLowEnd ? 1200 : 2400;
+  const grassCount = profile.isLowEnd ? 9500 : 15500;
+  const wildCount = profile.isLowEnd ? 1000 : 1800;
   const flowerPalette = [0xf4df7c, 0xf5f2ea, 0xa286dc, 0xea8258, 0x7cb8e5];
 
   for (let i = 0; i < grassCount * 2 && grassInstances.length < grassCount; i++) {
     const a = Math.random() * Math.PI * 2;
-    const dist = 16 + Math.sqrt(Math.random()) * 860;
+    const dist = 16 + Math.sqrt(Math.random()) * 1380;
     const gx = Math.cos(a) * dist;
     const gz = Math.sin(a) * dist;
     if (OUTPOST_LOCATIONS.some((op) => Math.hypot(gx - op.x, gz - op.z) < 7.5)) continue;
-    if (isTrainingBayArea(gx, gz) || isTrainingRangeArea(gx, gz)) continue;
+    if (isTrainingBayArea(gx, gz) || isTrainingRangeArea(gx, gz) || isHarbourArea(gx, gz)) continue;
     if (distanceToTrail(gx, gz) < 2.2) continue;
+    if (distanceToRiver(gx, gz) < riverHalfWidthAt(gx) + 0.5) continue;
     const gy = groundHeightAt(gx, gz);
-    if (gy < WATER_LEVEL + 0.18 || gy > 18) continue;
+    if (gy < WATER_LEVEL + 0.18 || gy > 22) continue;
 
-    const s = 0.72 + Math.random() * 0.92;
+    const s = 0.78 + Math.random() * 1.02;
     dummy.position.set(gx, gy - 0.04, gz);
     dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
     dummy.scale.set(s, s, s);
     dummy.updateMatrix();
     const mat4 = dummy.matrix.clone();
     const isPrairieGrass = Math.hypot(gx - 580, gz - 40) < 250;
+    const isSavannaGrass = Math.hypot((gx - SAVANNA_CENTER.x) * 0.88, (gz - SAVANNA_CENTER.z) * 0.94) < 330;
+    const isSwampGrass = Math.hypot((gx - SWAMP_CENTER.x) * 0.88, (gz - SWAMP_CENTER.z) * 0.92) < 320;
     const gColor = new THREE.Color().setHSL(
-      isPrairieGrass ? 0.15 + Math.random() * 0.06 : 0.24 + Math.random() * 0.06,
-      0.34,
-      0.30 + Math.random() * 0.11
+      isSavannaGrass
+        ? 0.12 + Math.random() * 0.05
+        : isPrairieGrass
+        ? 0.15 + Math.random() * 0.06
+        : isSwampGrass
+        ? 0.27 + Math.random() * 0.05
+        : 0.24 + Math.random() * 0.06,
+      isSavannaGrass ? 0.42 : 0.35,
+      isSavannaGrass ? 0.38 + Math.random() * 0.1 : 0.3 + Math.random() * 0.11
     );
     grassInstances.push({ matrix: mat4, color: gColor, x: gx, z: gz });
 
-    if (grassInstances.length % 10 === 0 && wildInstances.length < wildCount) {
+    if (grassInstances.length % 10 === 0 && wildInstances.length < wildCount && !isSavannaGrass) {
       const fColor = new THREE.Color(flowerPalette[wildInstances.length % flowerPalette.length]);
       wildInstances.push({ matrix: mat4, color: fColor, x: gx, z: gz });
     }
@@ -1853,10 +2136,207 @@ export function buildWildernessWorld(
   const waterZones = [
     { cx: -58, cz: -58, r: 23 },
     { cx: 58, cz: 52, r: 21 },
+    { cx: -48, cz: 44, r: 20 },
+    { cx: -132, cz: -22, r: 21 },
+    { cx: 995, cz: -52, r: 23 },
     { cx: 175, cz: -145, r: 80 },
     { cx: 25, cz: -315, r: 36 },
     { cx: 610, cz: -140, r: 34 },
+    { cx: SAVANNA_OASIS_CENTER.x, cz: SAVANNA_OASIS_CENTER.z, r: 42 },
+    { cx: ALPS_TARN_CENTER.x, cz: ALPS_TARN_CENTER.z, r: 38 },
+    { cx: SWAMP_CENTER.x, cz: SWAMP_CENTER.z, r: 240 },
+    { cx: SWAMP_CENTER.x - 110, cz: SWAMP_CENTER.z + 90, r: 130 },
+    { cx: SWAMP_CENTER.x + 120, cz: SWAMP_CENTER.z - 60, r: 120 },
   ];
+
+  // 8b-ii. Distant Fake Tree Silhouette Billboards (strictly invisible until real trees stop rendering!)
+  const distantTreeCanvas = document.createElement('canvas');
+  distantTreeCanvas.width = 512;
+  distantTreeCanvas.height = 256;
+  const dCtx = distantTreeCanvas.getContext('2d')!;
+  dCtx.clearRect(0, 0, 512, 256);
+  const dtRand = (() => {
+    let seed = 9187;
+    return () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+  })();
+  const drawSoftConifer = (cx: number, h: number, w: number, darkCol: string, midCol: string, tipCol: string) => {
+    // Tapered woody trunk base
+    dCtx.fillStyle = '#261e17';
+    dCtx.beginPath();
+    dCtx.moveTo(cx - w * 0.05, 256);
+    dCtx.lineTo(cx - w * 0.025, 256 - h * 0.42);
+    dCtx.lineTo(cx + w * 0.025, 256 - h * 0.42);
+    dCtx.lineTo(cx + w * 0.05, 256);
+    dCtx.closePath();
+    dCtx.fill();
+
+    // Organic drooping layered spruce boughs with needle tufts
+    const tiers = 9;
+    for (let tier = 0; tier < tiers; tier++) {
+      const t = tier / (tiers - 1);
+      const yBase = 256 - h * (0.94 - t * 0.72);
+      const span = w * (0.14 + Math.pow(t, 0.85) * 0.46);
+      const drop = h * (0.095 + t * 0.045);
+
+      dCtx.fillStyle = tier < 2 ? tipCol : tier < 5 ? midCol : darkCol;
+      dCtx.beginPath();
+      dCtx.moveTo(cx, yBase - drop * 0.6);
+      const steps = 6;
+      for (let sIdx = 1; sIdx <= steps; sIdx++) {
+        const u = sIdx / steps;
+        const px = cx - span * u;
+        const py = yBase + drop * (0.35 + u * 0.65) + Math.sin(u * Math.PI * 3 + tier) * 5;
+        dCtx.lineTo(px, py);
+      }
+      for (let sIdx = steps - 1; sIdx >= 0; sIdx--) {
+        const u = sIdx / steps;
+        const px = cx - span * u;
+        const py = yBase + drop * (0.18 + u * 0.42) + (dtRand() - 0.5) * 6;
+        dCtx.lineTo(px, py + 8);
+      }
+      for (let sIdx = 1; sIdx <= steps; sIdx++) {
+        const u = sIdx / steps;
+        const px = cx + span * u;
+        const py = yBase + drop * (0.18 + u * 0.42) + (dtRand() - 0.5) * 6;
+        dCtx.lineTo(px, py + 8);
+      }
+      for (let sIdx = steps; sIdx >= 1; sIdx--) {
+        const u = sIdx / steps;
+        const px = cx + span * u;
+        const py = yBase + drop * (0.35 + u * 0.65) + Math.sin(u * Math.PI * 3 + tier + 1.2) * 5;
+        dCtx.lineTo(px, py);
+      }
+      dCtx.closePath();
+      dCtx.fill();
+
+      // Subtle sunlit crown frond flecks on upper side
+      dCtx.fillStyle = tipCol;
+      for (let f = 0; f < 5; f++) {
+        const fx = cx + (dtRand() - 0.5) * span * 1.4;
+        const fy = yBase + (dtRand() - 0.2) * drop * 0.7;
+        dCtx.beginPath();
+        dCtx.ellipse(fx, fy, 4 + dtRand() * 6, 2.5 + dtRand() * 3.5, (dtRand() - 0.5) * 0.6, 0, Math.PI * 2);
+        dCtx.fill();
+      }
+    }
+  };
+  drawSoftConifer(76, 178, 108, '#1a2f22', '#233d2c', '#32523a');
+  drawSoftConifer(182, 232, 134, '#16291e', '#1f3728', '#2d4b36');
+  drawSoftConifer(298, 204, 122, '#1c3325', '#274330', '#37583f');
+  drawSoftConifer(416, 166, 98, '#182c20', '#223a2a', '#304e38');
+
+  const distantTreeTex = new THREE.CanvasTexture(distantTreeCanvas);
+  distantTreeTex.colorSpace = THREE.SRGBColorSpace;
+  distantTreeTex.anisotropy = 2;
+
+  const dtPlaneA = new THREE.PlaneGeometry(36, 24);
+  dtPlaneA.translate(0, 11.4, 0);
+  const dtPlaneB = new THREE.PlaneGeometry(36, 24);
+  dtPlaneB.rotateY(Math.PI * 0.5);
+  dtPlaneB.translate(0, 11.4, 0);
+  const distantTreeGeo = mergeGeometries([dtPlaneA, dtPlaneB], false)!;
+  dtPlaneA.dispose();
+  dtPlaneB.dispose();
+
+  const realTreeChunkRadius = (WORLD_SIZE / 14) * 0.75 + 8;
+  const dtChunkMaxUniform = { value: activeDrawDistance + 38 + realTreeChunkRadius };
+  const dtMinDistUniform = { value: activeDrawDistance + 38 };
+  const dtWorldSizeUniform = { value: WORLD_SIZE };
+  const dtHalfWorldUniform = { value: HALF_WORLD };
+
+  const distantTreeMat = new THREE.MeshBasicMaterial({
+    map: distantTreeTex,
+    transparent: true,
+    alphaTest: 0.24,
+    side: THREE.DoubleSide,
+    color: 0xd0ded6,
+    depthWrite: true,
+    fog: true,
+  });
+  distantTreeMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uPlayerPos = camPosUniform;
+    shader.uniforms.uRealTreeChunkMax = dtChunkMaxUniform;
+    shader.uniforms.uMinBillboardDist = dtMinDistUniform;
+    shader.uniforms.uWorldSize = dtWorldSizeUniform;
+    shader.uniforms.uHalfWorld = dtHalfWorldUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uPlayerPos;
+        uniform float uRealTreeChunkMax;
+        uniform float uMinBillboardDist;
+        uniform float uWorldSize;
+        uniform float uHalfWorld;
+        varying float vFakeTreeFade;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vec3 dtInstPos = vec3(0.0);
+        #ifdef USE_INSTANCING
+          dtInstPos = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        #endif
+        float dtCell = uWorldSize / 14.0;
+        vec2 dtIdx = clamp(floor((dtInstPos.xz + uHalfWorld) / dtCell), 0.0, 13.0);
+        vec2 dtChunkCenter = -uHalfWorld + (dtIdx + 0.5) * dtCell;
+        float dtChunkDist = length(dtChunkCenter - uPlayerPos.xz);
+        float dtDirectDist = length(dtInstPos.xz - uPlayerPos.xz);
+        // Strictly hidden while real trees in this spatial chunk are rendering!
+        float dtOutsideChunk = step(uRealTreeChunkMax, dtChunkDist);
+        float dtDirectFade = smoothstep(uMinBillboardDist, uMinBillboardDist + 46.0, dtDirectDist);
+        vFakeTreeFade = dtOutsideChunk * dtDirectFade;
+        transformed *= step(0.005, vFakeTreeFade);`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying float vFakeTreeFade;`
+      )
+      .replace(
+        '#include <map_fragment>',
+        `if (vFakeTreeFade <= 0.02) discard;
+        #include <map_fragment>
+        diffuseColor.a *= vFakeTreeFade;`
+      );
+  };
+  distantTreeMat.customProgramCacheKey = () => 'distant_fake_trees_chunk_v2';
+
+  const distantTreeCount = profile.isLowEnd ? 460 : 880;
+  const distantTreeInst = new THREE.InstancedMesh(distantTreeGeo, distantTreeMat, distantTreeCount);
+  distantTreeInst.frustumCulled = false;
+  const dtTint = new THREE.Color();
+  let dtPlaced = 0;
+  for (let i = 0; i < 4200 && dtPlaced < distantTreeCount; i++) {
+    const dx = (Math.random() * 2 - 1) * (HALF_WORLD - 95);
+    const dz = (Math.random() * 2 - 1) * (HALF_WORLD - 95);
+    if (isTrainingBayArea(dx, dz)) continue;
+    // Skip open savanna, deep swamp bayou, and high snowy peaks (conifer billboards match forested biome!)
+    if (Math.hypot((dx - SAVANNA_CENTER.x) * 0.88, (dz - SAVANNA_CENTER.z) * 0.94) < 330) continue;
+    if (Math.hypot((dx - SWAMP_CENTER.x) * 0.88, (dz - SWAMP_CENTER.z) * 0.92) < 320) continue;
+    if (Math.hypot((dx - HIGH_ALPS_CENTER.x) * 0.9, (dz - HIGH_ALPS_CENTER.z) * 0.95) < 250) continue;
+    const dy = groundHeightAt(dx, dz);
+    if (dy < WATER_LEVEL + 0.9 || dy > 42) continue;
+    const sc = 0.78 + Math.random() * 0.68;
+    dummy.position.set(dx, dy - 1.1, dz);
+    dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
+    dummy.scale.set(sc * (0.9 + Math.random() * 0.28), sc, sc * (0.9 + Math.random() * 0.28));
+    dummy.updateMatrix();
+    distantTreeInst.setMatrixAt(dtPlaced, dummy.matrix);
+    const shade = 0.84 + Math.random() * 0.26;
+    dtTint.setRGB(shade * 0.94, shade * 1.0, shade * 0.95);
+    distantTreeInst.setColorAt(dtPlaced, dtTint);
+    dtPlaced++;
+  }
+  distantTreeInst.count = dtPlaced;
+  distantTreeInst.instanceMatrix.needsUpdate = true;
+  if (distantTreeInst.instanceColor) distantTreeInst.instanceColor.needsUpdate = true;
+  distantTreeInst.computeBoundingSphere();
+  scene.add(distantTreeInst);
 
   const padGeo = new THREE.PlaneGeometry(0.68, 0.68);
   padGeo.rotateX(-Math.PI / 2);
@@ -2252,9 +2732,7 @@ export function buildWildernessWorld(
   firePit.add(ember, campLight);
   landmarks.add(firePit);
 
-  const pierLight = new THREE.PointLight(0xffb454, 1.2, 16, 1.8);
-  pierLight.position.set(1.1, 1.7, 4.1);
-  pier.add(pierLight);
+  // Distant dock pier relies on emissive lantern fixtures to save per-pixel forward PointLight cost
 
   // Regional Quick-Travel Timber Outpost Cabins (shared geometries & materials for crisp silhouette + high FPS)
   const outpostColliders: LodgeBoxCollider[] = [];
@@ -2484,12 +2962,9 @@ export function buildWildernessWorld(
     const ammo2 = new THREE.Mesh(opAmmoBoxGeo, brassAccentMat);
     ammo2.position.set(-1.72, 1.46, -0.84);
     ammo2.rotation.y = -0.15;
-    const lanternPt = new THREE.PointLight(0xffb85c, 1.15, 14, 1.6);
-    lanternPt.position.set(-1.2, 2.1, 0.2);
-
     const rackBack = new THREE.Mesh(opRackBackGeo, trimWoodMat);
     rackBack.position.set(-1.6, 1.68, -2.28);
-    cabin.add(counter, counterTop, counterL, counterLCap, ammo1, ammo2, lanternPt, rackBack);
+    cabin.add(counter, counterTop, counterL, counterLCap, ammo1, ammo2, rackBack);
     for (const gx of [-1.92, -1.28]) {
       const gStock = new THREE.Mesh(opGunStockGeo, weatheredWoodMat);
       gStock.position.set(gx, 1.44, -2.2);
@@ -2718,7 +3193,7 @@ export function buildWildernessWorld(
     const pz = playerPos.z;
     const hasLook = lookX !== 0 || lookZ !== 0;
     const drawLim = activeDrawDistance + 38;
-    const foliageLim = Math.min(foliageCullUniform.value, 74) + 8;
+    const foliageLim = Math.min(foliageCullUniform.value, 64) + 6;
     const isHighFoliage = activeQuality === 'high' || activeQuality === 'ultra';
     const alwaysNear = 34;
 
@@ -2762,7 +3237,8 @@ export function buildWildernessWorld(
       ch.mesh.visible = ch.mesh.count > 0 && distSq <= maxD * maxD && inViewCone(dx, dz, distSq, ch.radius);
     }
 
-    const lodDistSq = 130 * 130;
+    const lodDistSq = 52 * 52;
+    const isUltraQuality = activeQuality === 'ultra';
     for (let i = 0; i < pineTrunkChunks.length; i++) {
       const tCh = pineTrunkChunks[i];
       const cCh = pineCanopyChunks[i];
@@ -2774,10 +3250,11 @@ export function buildWildernessWorld(
       tCh.mesh.visible = vis;
       cCh.mesh.visible = vis;
       if (vis) {
-        const sMax = activeShadowRange + tCh.radius;
+        const sMax = activeShadowRange + tCh.radius * 0.6;
         const canCast = shadowsCurrentlyEnabled && distSq <= sMax * sMax;
-        tCh.mesh.castShadow = canCast;
-        cCh.mesh.castShadow = canCast;
+        if (tCh.mesh.castShadow !== canCast) tCh.mesh.castShadow = canCast;
+        const canCastCanopy = isUltraQuality && canCast && distSq <= (tCh.radius * 0.72 + 28) * (tCh.radius * 0.72 + 28);
+        if (cCh.mesh.castShadow !== canCastCanopy) cCh.mesh.castShadow = canCastCanopy;
         const wantGeo = isHighFoliage && distSq < lodDistSq ? pineCanopyHighGeo : pineCanopyLowGeo;
         if (cCh.mesh.geometry !== wantGeo) cCh.mesh.geometry = wantGeo;
       }
@@ -2794,10 +3271,11 @@ export function buildWildernessWorld(
       tCh.mesh.visible = vis;
       cCh.mesh.visible = vis;
       if (vis) {
-        const sMax = activeShadowRange + tCh.radius;
+        const sMax = activeShadowRange + tCh.radius * 0.6;
         const canCast = shadowsCurrentlyEnabled && distSq <= sMax * sMax;
-        tCh.mesh.castShadow = canCast;
-        cCh.mesh.castShadow = canCast;
+        if (tCh.mesh.castShadow !== canCast) tCh.mesh.castShadow = canCast;
+        const canCastCanopy = isUltraQuality && canCast && distSq <= (tCh.radius * 0.72 + 28) * (tCh.radius * 0.72 + 28);
+        if (cCh.mesh.castShadow !== canCastCanopy) cCh.mesh.castShadow = canCastCanopy;
         const wantGeo = isHighFoliage && distSq < lodDistSq ? birchCrownHighGeo : birchCrownLowGeo;
         if (cCh.mesh.geometry !== wantGeo) cCh.mesh.geometry = wantGeo;
       }
@@ -2808,12 +3286,46 @@ export function buildWildernessWorld(
       const dx = ch.cx - px;
       const dz = ch.cz - pz;
       const distSq = dx * dx + dz * dz;
-      const maxD = drawLim * 0.85 + ch.radius;
+      const maxD = drawLim * 0.56 + ch.radius;
       const vis = ch.mesh.count > 0 && distSq <= maxD * maxD && inViewCone(dx, dz, distSq, ch.radius);
       ch.mesh.visible = vis;
       if (vis) {
         const wantGeo = isHighFoliage && distSq < lodDistSq ? bushHighGeo : bushLowGeo;
         if (ch.mesh.geometry !== wantGeo) ch.mesh.geometry = wantGeo;
+      }
+    }
+
+    for (let i = 0; i < acaciaTrunkChunks.length; i++) {
+      const tCh = acaciaTrunkChunks[i];
+      const cCh = acaciaCrownChunks[i];
+      const dx = tCh.cx - px;
+      const dz = tCh.cz - pz;
+      const distSq = dx * dx + dz * dz;
+      const maxD = drawLim + 240 + tCh.radius;
+      const vis = tCh.mesh.count > 0 && distSq <= maxD * maxD && inViewCone(dx, dz, distSq, tCh.radius);
+      tCh.mesh.visible = vis;
+      cCh.mesh.visible = vis;
+      if (vis) {
+        const sMax = activeShadowRange + tCh.radius * 0.6;
+        const canCast = shadowsCurrentlyEnabled && distSq <= sMax * sMax;
+        if (tCh.mesh.castShadow !== canCast) tCh.mesh.castShadow = canCast;
+      }
+    }
+
+    for (let i = 0; i < cypressTrunkChunks.length; i++) {
+      const tCh = cypressTrunkChunks[i];
+      const cCh = cypressCrownChunks[i];
+      const dx = tCh.cx - px;
+      const dz = tCh.cz - pz;
+      const distSq = dx * dx + dz * dz;
+      const maxD = drawLim + 240 + tCh.radius;
+      const vis = tCh.mesh.count > 0 && distSq <= maxD * maxD && inViewCone(dx, dz, distSq, tCh.radius);
+      tCh.mesh.visible = vis;
+      cCh.mesh.visible = vis;
+      if (vis) {
+        const sMax = activeShadowRange + tCh.radius * 0.6;
+        const canCast = shadowsCurrentlyEnabled && distSq <= sMax * sMax;
+        if (tCh.mesh.castShadow !== canCast) tCh.mesh.castShadow = canCast;
       }
     }
 
@@ -2826,8 +3338,9 @@ export function buildWildernessWorld(
       const vis = distSq <= maxD * maxD && inViewCone(dx, dz, distSq, ch.radius);
       ch.mesh.visible = vis;
       if (vis) {
-        const sMax = activeShadowRange + ch.radius;
-        ch.mesh.castShadow = shadowsCurrentlyEnabled && distSq <= sMax * sMax;
+        const sMax = activeShadowRange + ch.radius * 0.6;
+        const canCast = shadowsCurrentlyEnabled && distSq <= sMax * sMax;
+        if (ch.mesh.castShadow !== canCast) ch.mesh.castShadow = canCast;
       }
     }
 
@@ -2836,7 +3349,7 @@ export function buildWildernessWorld(
       const dx = ch.cx - px;
       const dz = ch.cz - pz;
       const distSq = dx * dx + dz * dz;
-      const maxD = drawLim * 0.8 + ch.radius;
+      const maxD = drawLim * 0.58 + ch.radius;
       ch.mesh.visible = distSq <= maxD * maxD && inViewCone(dx, dz, distSq, ch.radius);
     }
 
@@ -2845,7 +3358,7 @@ export function buildWildernessWorld(
       const dx = ch.cx - px;
       const dz = ch.cz - pz;
       const distSq = dx * dx + dz * dz;
-      const maxD = drawLim * 0.78 + ch.radius;
+      const maxD = drawLim * 0.55 + ch.radius;
       ch.mesh.visible = distSq <= maxD * maxD && inViewCone(dx, dz, distSq, ch.radius);
     }
   };
@@ -2880,9 +3393,9 @@ export function buildWildernessWorld(
       dc.rotation.z = Math.sin(timeUniform.value * 1.15 + di * 0.8) * 0.045;
     }
 
-    // Spatial chunk distance + camera-forward cone culling + LOD swap (~10Hz to keep CPU cost near zero)
+    // Spatial chunk distance + camera-forward cone culling + LOD swap (~7Hz to keep CPU cost near zero)
     chunkCullAccum += dt;
-    if (chunkCullAccum >= 0.09) {
+    if (chunkCullAccum >= 0.14) {
       chunkCullAccum = 0;
       updateSpatialChunks(playerPos, lookX, lookZ);
     }
@@ -2941,9 +3454,16 @@ export function buildWildernessWorld(
     skyUniforms.uDaylight.value = daylight;
     skyUniforms.uSunColor.value.copy(cSunWarm).lerp(cSunDawn, dawnFactor);
     skyUniforms.uHorizonFog.value =
-      weather.condition === 'fog' ? 0.54 : weather.condition === 'storm' ? 0.34 : weather.condition === 'rain' ? 0.22 : 0.05;
+      weather.condition === 'fog' ? 0.56 : weather.condition === 'storm' ? 0.28 : weather.condition === 'rain' ? 0.18 : 0.11;
+    aerialBlurUniform.value =
+      weather.condition === 'fog' ? 0.55 : weather.condition === 'storm' ? 0.25 : weather.condition === 'rain' ? 0.14 : 0.0;
 
     const isUnderwater = playerPos.y < WATER_LEVEL - 0.06;
+    const wantWaterSide = isUnderwater ? THREE.DoubleSide : THREE.FrontSide;
+    if (waterMat.side !== wantWaterSide) {
+      waterMat.side = wantWaterSide;
+      waterMat.needsUpdate = true;
+    }
     if (isUnderwater) {
       (scene.background as THREE.Color).copy(cUnderwaterFog);
       if (scene.fog instanceof THREE.Fog) {
@@ -2952,22 +3472,22 @@ export function buildWildernessWorld(
         scene.fog.far = 28;
       }
     } else {
-      (scene.background as THREE.Color).copy(cFarFog);
+      (scene.background as THREE.Color).copy(cHorizon);
       if (scene.fog instanceof THREE.Fog) {
         scene.fog.color.copy(cFarFog);
         if (weather.condition === 'fog') {
-          scene.fog.near = 32;
-          scene.fog.far = Math.min(activeDrawDistance + 30, 155);
+          scene.fog.near = 35;
+          scene.fog.far = Math.min(activeDrawDistance + 40, 195);
         } else if (weather.condition === 'storm') {
-          scene.fog.near = activeDrawDistance * 0.62;
-          scene.fog.far = activeDrawDistance + 70;
+          scene.fog.near = Math.max(180, activeDrawDistance * 0.85);
+          scene.fog.far = activeDrawDistance + 240;
         } else if (weather.condition === 'rain') {
-          scene.fog.near = activeDrawDistance * 0.80;
-          scene.fog.far = activeDrawDistance + 95;
+          scene.fog.near = Math.max(260, activeDrawDistance * 1.15);
+          scene.fog.far = activeDrawDistance + 380;
         } else {
-          // Subtle horizon fog behind active max render distance
-          scene.fog.near = activeDrawDistance * 0.98;
-          scene.fog.far = activeDrawDistance + 140;
+          // Very subtle atmospheric depth haze so distant tree billboards & peaks feel far away yet clear
+          scene.fog.near = 420;
+          scene.fog.far = 1580;
         }
       }
     }
@@ -2979,16 +3499,14 @@ export function buildWildernessWorld(
     const qualitySunBoost =
       (activeQuality === 'ultra' ? 1.72 : activeQuality === 'high' ? 1.65 : activeQuality === 'medium' ? 1.56 : 1.46) * atmosMult;
     const qualityRimMult =
-      activeAtmos === 'standard'
-        ? 0.0
-        : activeAtmos === 'cinematic'
-        ? activeQuality === 'ultra' ? 0.34 : 0.28
-        : activeQuality === 'ultra' ? 0.28 : 0.22;
+      activeAtmos === 'cinematic' ? (activeQuality === 'ultra' ? 0.34 : 0.24) : 0.0;
 
     sunLight.intensity = daylight * qualitySunBoost * weatherSunDamp + lightningFlash * 1.8;
     sunLight.color.copy(cSunWarm).lerp(cSunDawn, dawnFactor);
-    hemiLight.intensity = (activeQuality === 'low' ? 0.62 : 0.54) + daylight * (activeAtmos === 'cinematic' ? 0.68 : 0.60);
+    hemiLight.intensity =
+      (activeQuality === 'low' ? 0.66 : 0.60) + daylight * (activeAtmos === 'cinematic' ? 0.68 : 0.68);
     rimLight.intensity = daylight * qualityRimMult * (0.52 + 0.48 * weatherSunDamp);
+    rimLight.visible = activeAtmos === 'cinematic';
     rimLight.color.copy(cRimDay).lerp(cRimDawn, dawnFactor * 0.72);
     moonLight.intensity = (1 - daylight) * 0.68;
 
@@ -3003,7 +3521,7 @@ export function buildWildernessWorld(
         ? 0.72
         : 0.66;
     cloudUpdateAccum += dt;
-    if (cloudUpdateAccum >= 0.08) {
+    if (cloudUpdateAccum >= 0.12) {
       const cDt = cloudUpdateAccum;
       cloudUpdateAccum = 0;
       const windDriftX = Math.sin((weather.windDirectionDeg * Math.PI) / 180) * (1.2 + weather.windSpeedMs * 0.35);
@@ -3024,12 +3542,12 @@ export function buildWildernessWorld(
       }
     }
 
-    // High-altitude ambient birds, smoke puffs & shoreline insects (throttled ~24Hz for smooth CPU performance)
+    // High-altitude ambient birds, smoke puffs & shoreline insects (throttled ~15Hz for smooth CPU performance)
     if (ambientBirdSpookTimer > 0) {
       ambientBirdSpookTimer = Math.max(0, ambientBirdSpookTimer - dt);
     }
     envAnimAccum += dt;
-    if (envAnimAccum >= 0.042) {
+    if (envAnimAccum >= 0.065) {
       const eDt = envAnimAccum;
       envAnimAccum = 0;
 
@@ -3102,7 +3620,6 @@ export function buildWildernessWorld(
     }
 
     campLight.intensity = 1.1 + nightGlow * 2.2 + Math.sin(timeUniform.value * 9) * 0.25;
-    pierLight.intensity = 0.6 + nightGlow * 1.8;
 
     starMat.opacity = Math.max(0, (1 - daylight * 1.4) * (1 - weather.cloudCover));
 
@@ -3144,6 +3661,8 @@ export function buildWildernessWorld(
     activeQuality = settings.quality;
     activeDrawDistance = settings.drawDistance;
     drawDistUniform.value = settings.drawDistance;
+    dtMinDistUniform.value = settings.drawDistance + 38;
+    dtChunkMaxUniform.value = settings.drawDistance + 38 + realTreeChunkRadius;
     activeAtmos = settings.atmosphericLighting || (settings.quality === 'ultra' ? 'cinematic' : settings.quality === 'low' ? 'standard' : 'enhanced');
     activeWater = settings.waterQuality || (settings.quality === 'low' ? 'simple' : 'reflective');
 
@@ -3166,7 +3685,7 @@ export function buildWildernessWorld(
       activeAtmos === 'cinematic' ? 0.28 : activeAtmos === 'enhanced' ? 0.24 : 0.18;
 
     if (cam) {
-      const targetFar = Math.max(settings.drawDistance + 145, 275);
+      const targetFar = Math.max(settings.drawDistance + 420, 2600);
       if (Math.abs(cam.far - targetFar) > 1) {
         cam.far = targetFar;
         cam.updateProjectionMatrix();
@@ -3286,7 +3805,7 @@ export function buildWildernessWorld(
     const shadowRes = profile.isLowEnd
       ? sq === 'medium' ? 512 : 640
       : sq === 'ultra' ? 1280 : sq === 'high' ? 1024 : sq === 'medium' ? 768 : 512;
-    activeShadowRange = sq === 'ultra' ? 68 : sq === 'high' ? 58 : 48;
+    activeShadowRange = sq === 'ultra' ? 56 : sq === 'high' ? 46 : 38;
     sunLight.shadow.radius = sq === 'ultra' ? 2.2 : sq === 'high' ? 1.8 : 1.4;
     if (sunLight.shadow.camera.right !== activeShadowRange) {
       sunLight.shadow.camera.left = -activeShadowRange;
@@ -3390,6 +3909,10 @@ export function buildWildernessWorld(
       ...pineCanopyChunks,
       ...birchTrunkChunks,
       ...birchCrownChunks,
+      ...acaciaTrunkChunks,
+      ...acaciaCrownChunks,
+      ...cypressTrunkChunks,
+      ...cypressCrownChunks,
       ...rockChunks,
       ...logChunks,
       ...stumpChunks,
@@ -3398,6 +3921,18 @@ export function buildWildernessWorld(
       ...grassChunks,
       ...wildChunks,
     ].forEach((c) => c.mesh.dispose());
+    acaciaTrunkGeo.dispose();
+    acaciaCrownGeo.dispose();
+    acaciaTrunkMat.dispose();
+    acaciaLeafMat.dispose();
+    cypressTrunkGeo.dispose();
+    cypressCrownGeo.dispose();
+    cypressTrunkMat.dispose();
+    cypressLeafMat.dispose();
+    distantTreeTex.dispose();
+    distantTreeGeo.dispose();
+    distantTreeMat.dispose();
+    distantTreeInst.dispose();
   };
 
   return {
@@ -3415,6 +3950,40 @@ export function buildWildernessWorld(
     outpostColliders,
     outpostInteractTargets,
     outpostFloors,
+    sampleRenderedTerrainY: (x: number, z: number): number => {
+      // Binary search monotonic warped grid coords (~8 comparisons, zero allocations)
+      let loX = 0;
+      let hiX = gridStride - 2;
+      while (loX < hiX) {
+        const mid = (loX + hiX + 1) >> 1;
+        if (terrainXs[mid] <= x) loX = mid;
+        else hiX = mid - 1;
+      }
+      let loZ = 0;
+      let hiZ = gridStride - 2;
+      while (loZ < hiZ) {
+        const mid = (loZ + hiZ + 1) >> 1;
+        if (terrainZs[mid] <= z) loZ = mid;
+        else hiZ = mid - 1;
+      }
+      const x0 = terrainXs[loX];
+      const x1 = terrainXs[loX + 1];
+      const z0 = terrainZs[loZ];
+      const z1 = terrainZs[loZ + 1];
+      const fx = Math.max(0, Math.min(1, (x - x0) / Math.max(0.0001, x1 - x0)));
+      const fz = Math.max(0, Math.min(1, (z - z0) / Math.max(0.0001, z1 - z0)));
+      const r0 = loZ * gridStride;
+      const r1 = (loZ + 1) * gridStride;
+      const h00 = terrainYs[r0 + loX];
+      const h10 = terrainYs[r0 + loX + 1];
+      const h01 = terrainYs[r1 + loX];
+      const h11 = terrainYs[r1 + loX + 1];
+      // Exact match to Three.js PlaneGeometry diagonal split (a-b-d, b-c-d)
+      if (fx + fz <= 1) {
+        return h00 + fx * (h10 - h00) + fz * (h01 - h00);
+      }
+      return h11 + (1 - fx) * (h01 - h11) + (1 - fz) * (h10 - h11);
+    },
     spookAmbientBirds,
     updateEnvironment,
     applyGraphicsSettings,

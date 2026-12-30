@@ -37,6 +37,7 @@ import {
   updateFullBodyAvatarAnimation,
 } from './avatar';
 import { detectDeviceProfile, detectSoftwareGl, DeviceProfile } from './deviceProfile';
+import { buildMiniHarbour, HarbourHandles } from './harbour';
 import { buildHuntingLodge, LodgeHandles } from './lodge';
 import { RemoteShotEvent } from './multiplayer';
 import {
@@ -49,6 +50,7 @@ import {
   isTrainingRangeArea,
   isWaterAt,
   LODGE_GROUND_Y,
+  DRINKING_PONDS,
   PLAYABLE_RADIUS,
   WATER_LEVEL,
 } from './terrain';
@@ -154,6 +156,7 @@ export interface SimulationCallbacks {
   onNotify: (msg: string, tone?: 'info' | 'success' | 'warn') => void;
   onHarvestInteract: (harvest: HarvestData, animalId: string) => void;
   onOpenShop: () => void;
+  onOpenVehicleShop?: () => void;
   onOpenTaxidermy: (slotId?: string) => void;
   onSleepAdvance: () => void;
   onMissionEvent: (
@@ -219,6 +222,7 @@ export class WildernessSimulation {
   private textures: ProceduralTexturePack;
   private world: WorldHandles;
   private lodge: LodgeHandles;
+  private harbour: HarbourHandles;
   private trainingRange: TrainingRangeHandles;
   private weaponRig: WeaponRigHandles;
   private isSoftwareGl: boolean;
@@ -298,6 +302,9 @@ export class WildernessSimulation {
   private _v2 = new THREE.Vector3();
   private _v3 = new THREE.Vector3();
   private _dirFwd = new THREE.Vector3();
+  private _camFrustum = new THREE.Frustum();
+  private _projScreenMatrix = new THREE.Matrix4();
+  private _cullSphere = new THREE.Sphere();
   private _dirRight = new THREE.Vector3();
   private _dirUp = new THREE.Vector3();
   private _raycaster = new THREE.Raycaster();
@@ -371,7 +378,7 @@ export class WildernessSimulation {
     this.deviceProfile = detectDeviceProfile(this.isSoftwareGl);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && !this.deviceProfile.isLowEnd && (window.devicePixelRatio || 1) < 2,
+      antialias: !this.isSoftwareGl && !this.deviceProfile.isLowEnd,
       powerPreference: 'high-performance',
       stencil: false,
     });
@@ -384,7 +391,7 @@ export class WildernessSimulation {
     this.renderer.setPixelRatio(this._lastAppliedDpr);
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && initialState.settings.shadows;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
     container.appendChild(this.renderer.domElement);
@@ -451,6 +458,9 @@ export class WildernessSimulation {
     this.lodge = buildHuntingLodge(this.textures, this.isSoftwareGl);
     this.world.scene.add(this.lodge.group);
     this.lodge.syncMounts(initialState.taxidermyMounts, initialState.level);
+
+    this.harbour = buildMiniHarbour(this.textures, this.isSoftwareGl);
+    this.world.scene.add(this.harbour.group);
 
     this.trainingRange = buildTrainingRange(this.textures);
     this.world.scene.add(this.trainingRange.group);
@@ -713,6 +723,25 @@ export class WildernessSimulation {
         variant: 'skiff',
         label: 'Training Bay Skiff',
       },
+      {
+        x: 13.0,
+        z: 114.0,
+        yaw: Math.PI,
+        variant: lakeBoatVar,
+        label:
+          lakeBoatVar === 'duck'
+            ? 'Harbour Duck Boat'
+            : lakeBoatVar === 'skiff'
+            ? 'Harbour Aluminum Skiff'
+            : 'Harbour Wooden Rowboat',
+      },
+      {
+        x: 20.0,
+        z: 114.0,
+        yaw: Math.PI,
+        variant: lakeBoatVar === 'duck' ? 'duck' : 'skiff',
+        label: lakeBoatVar === 'duck' ? 'Harbour Duck Blind Boat' : 'Harbour 15HP Skiff',
+      },
     ];
     for (let i = 0; i < spots.length; i++) {
       const sp = spots[i];
@@ -736,9 +765,9 @@ export class WildernessSimulation {
   private syncOwnedVehicles() {
     const wantAtv = this.getPreferredAtvVariant();
     if (wantAtv && (!this.atvEntry || this.atvEntry.variant !== wantAtv)) {
-      const spawnX = this.atvEntry ? this.atvEntry.pos.x : 16;
-      const spawnZ = this.atvEntry ? this.atvEntry.pos.z : 12;
-      const spawnYaw = this.atvEntry ? this.atvEntry.yaw : -0.6;
+      const spawnX = this.atvEntry ? this.atvEntry.pos.x : -2.2;
+      const spawnZ = this.atvEntry ? this.atvEntry.pos.z : 90.0;
+      const spawnYaw = this.atvEntry ? this.atvEntry.yaw : -Math.PI * 0.85;
       if (this.atvEntry) {
         this.world.scene.remove(this.atvEntry.rig.group);
       }
@@ -757,18 +786,35 @@ export class WildernessSimulation {
       };
     }
 
-    // Upgrade Heron Lake boat visual live when player buys a Skiff or Duck Boat
+    // Upgrade Heron Lake & Harbour Slip 1 boat visuals live when player buys a Skiff or Duck Boat
     const wantBoat = this.getPreferredBoatVariant();
-    const lakeBoat = this.boatEntries[0];
-    if (lakeBoat && lakeBoat.variant !== wantBoat && this.activeVehicle?.kind !== 'boat') {
-      this.world.scene.remove(lakeBoat.rig.group);
-      const rig = buildBoatMesh(wantBoat);
-      rig.group.position.copy(lakeBoat.pos);
-      rig.group.rotation.y = lakeBoat.yaw;
-      this.world.scene.add(rig.group);
-      lakeBoat.rig = rig;
-      lakeBoat.variant = wantBoat;
-      lakeBoat.label = wantBoat === 'duck' ? 'Marsh Duck Boat' : wantBoat === 'skiff' ? 'Aluminum Skiff' : 'Wooden Rowboat';
+    for (const idx of [0, 3]) {
+      const boat = this.boatEntries[idx];
+      if (
+        boat &&
+        boat.variant !== wantBoat &&
+        !(this.activeVehicle?.kind === 'boat' && this.activeVehicle.index === idx)
+      ) {
+        this.world.scene.remove(boat.rig.group);
+        const rig = buildBoatMesh(wantBoat);
+        rig.group.position.copy(boat.pos);
+        rig.group.rotation.y = boat.yaw;
+        this.world.scene.add(rig.group);
+        boat.rig = rig;
+        boat.variant = wantBoat;
+        boat.label =
+          idx === 3
+            ? wantBoat === 'duck'
+              ? 'Harbour Duck Boat'
+              : wantBoat === 'skiff'
+              ? 'Harbour Aluminum Skiff'
+              : 'Harbour Wooden Rowboat'
+            : wantBoat === 'duck'
+            ? 'Marsh Duck Boat'
+            : wantBoat === 'skiff'
+            ? 'Aluminum Skiff'
+            : 'Wooden Rowboat';
+      }
     }
   }
 
@@ -912,19 +958,25 @@ export class WildernessSimulation {
 
     if (this.activeVehicle.kind === 'atv' && this.atvEntry) {
       const a = this.atvEntry;
-      const maxFwd = a.variant === 'pro' ? 9.5 : 7.8;
-      const maxRev = -3.8;
+      const atvUpgradeMult = this.ownsItem('vehicle_atv_winch_kit') ? 1.24 : 1.0;
+      const maxFwd = (a.variant === 'pro' ? 23.0 : 18.0) * atvUpgradeMult;
+      const maxRev = -7.5;
       const braking = this.keys.has('Space');
       if (braking) {
-        a.speed = THREE.MathUtils.lerp(a.speed, 0, Math.min(1, dt * 8));
+        a.speed = THREE.MathUtils.lerp(a.speed, 0, Math.min(1, dt * 11));
       } else if (Math.abs(throttle) > 0.05) {
-        a.speed = THREE.MathUtils.clamp(a.speed + throttle * (a.variant === 'pro' ? 7.2 : 5.8) * dt, maxRev, maxFwd);
+        a.speed = THREE.MathUtils.clamp(
+          a.speed + throttle * (a.variant === 'pro' ? 17.0 : 13.5) * atvUpgradeMult * dt,
+          maxRev,
+          maxFwd
+        );
       } else {
-        a.speed *= Math.exp(-3.0 * dt);
+        a.speed *= Math.exp(-2.6 * dt);
       }
 
       const steerFactor = Math.min(1, Math.abs(a.speed) / 3.0 + 0.18) * (a.speed >= -0.2 ? 1 : -1);
-      a.yaw += steer * 1.6 * steerFactor * dt;
+      const highSpeedDamp = THREE.MathUtils.lerp(1.0, 0.58, Math.min(1, Math.abs(a.speed) / 22));
+      a.yaw += steer * 1.68 * steerFactor * highSpeedDamp * dt;
       a.steerAngle = THREE.MathUtils.lerp(a.steerAngle, steer * 0.34, Math.min(1, dt * 10));
 
       const fwdX = -Math.sin(a.yaw);
@@ -940,7 +992,7 @@ export class WildernessSimulation {
         a.pos.z = nz;
         this.distSinceLastSave += Math.abs(a.speed) * dt;
       } else {
-        a.speed *= -0.25;
+        a.speed *= -0.2;
       }
       const curBridgeY = getBridgeDeckYAt(a.pos.x, a.pos.z);
       a.pos.y = curBridgeY !== null ? curBridgeY : groundHeightAt(a.pos.x, a.pos.z);
@@ -965,11 +1017,11 @@ export class WildernessSimulation {
       for (const fp of a.rig.frontPivots) fp.rotation.y = a.steerAngle;
 
       // Seat camera cleanly above ATV rider position
-      this.playerPos.set(a.pos.x, a.pos.y + 1.56 + Math.sin(t * 14) * Math.min(0.025, Math.abs(a.speed) * 0.002), a.pos.z);
+      this.playerPos.set(a.pos.x, a.pos.y + 1.56 + Math.sin(t * 14) * Math.min(0.032, Math.abs(a.speed) * 0.0014), a.pos.z);
       this.camera.position.copy(this.playerPos);
       this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
       this.weaponRig.root.visible = false;
-      const atvMax = a.variant === 'pro' ? 9.5 : 7.8;
+      const atvMax = maxFwd;
       audioEngine.updateVehicleAudio(
         'atv',
         Math.abs(a.speed) / atvMax,
@@ -988,11 +1040,16 @@ export class WildernessSimulation {
       const curGroundY = groundHeightAt(b.pos.x, b.pos.z);
       const onWater = curGroundY < WATER_LEVEL - 0.08;
       const boosting = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint;
-      const baseWaterMax = b.variant === 'duck' ? 5.2 : b.variant === 'skiff' ? 4.6 : 3.2;
+      const motorMult = this.ownsItem('vehicle_motor_twin_40')
+        ? 1.6
+        : this.ownsItem('vehicle_motor_outboard_15')
+        ? 1.3
+        : 1.0;
+      const baseWaterMax = (b.variant === 'duck' ? 5.2 : b.variant === 'skiff' ? 4.6 : 3.2) * motorMult;
       const boostMult = boosting ? 1.68 : 1.0;
       const waterMax = baseWaterMax * boostMult;
       const maxSpeed = onWater ? waterMax : waterMax * 0.65;
-      const accel = (onWater ? 3.8 : 2.8) * (boosting ? 1.55 : 1.0);
+      const accel = (onWater ? 3.8 : 2.8) * motorMult * (boosting ? 1.55 : 1.0);
       if (Math.abs(throttle) > 0.05) {
         b.speed = THREE.MathUtils.clamp(b.speed + throttle * accel * dt, -2.4, maxSpeed);
       } else {
@@ -1006,8 +1063,9 @@ export class WildernessSimulation {
       const nz = b.pos.z + fwdZ * b.speed * dt;
       const insideWorld = Math.hypot(nx, nz) < PLAYABLE_RADIUS || isTrainingBayArea(nx, nz) || isTrainingRangeArea(nx, nz);
       const insideLodge = this.lodge.isInsideLodge(nx, nz);
+      const insideHarbourShop = nx > 2.0 && nx < 11.9 && nz > 85.6 && nz < 92.5;
       // Boats glide smoothly on water (including right under the arched river bridge) and across land/shore
-      if (insideWorld && !insideLodge) {
+      if (insideWorld && !insideLodge && !insideHarbourShop) {
         b.pos.x = nx;
         b.pos.z = nz;
         this.distSinceLastSave += Math.abs(b.speed) * dt;
@@ -1433,6 +1491,39 @@ export class WildernessSimulation {
         { x: -275, z: -275, r: 100 },
         { x: 225, z: 220, r: 95 },
       ],
+      banteng: [
+        { x: 1030, z: -120, r: 195 },
+        { x: 1125, z: -175, r: 120 },
+      ],
+      african_lion: [
+        { x: 1080, z: -85, r: 185 },
+        { x: 1160, z: -210, r: 150 },
+      ],
+      plains_zebra: [
+        { x: 1085, z: -165, r: 150 },
+        { x: 995, z: -210, r: 140 },
+      ],
+      alpine_ibex: [
+        { x: -755, z: -1010, r: 180 },
+        { x: -690, z: -960, r: 140 },
+      ],
+      snow_leopard: [
+        { x: -805, z: -1075, r: 170 },
+        { x: -725, z: -1005, r: 150 },
+      ],
+      himalayan_yak: [
+        { x: -715, z: -935, r: 160 },
+        { x: -780, z: -990, r: 140 },
+      ],
+      alligator: [
+        { x: -320, z: 1060, r: 240 },
+        { x: -250, z: 980, r: 180 },
+        { x: -410, z: 1120, r: 180 },
+      ],
+      florida_panther: [
+        { x: -280, z: 980, r: 190 },
+        { x: -380, z: 1110, r: 170 },
+      ],
     };
 
     const anchors = specialAnchors[spec.id];
@@ -1445,10 +1536,15 @@ export class WildernessSimulation {
         const z = THREE.MathUtils.clamp(a.z + Math.sin(ang) * dist, -PLAYABLE_RADIUS + 25, PLAYABLE_RADIUS - 25);
         if (isTrainingBayArea(x, z)) continue;
         const y = groundHeightAt(x, z);
+        if (spec.id === 'alligator' && y < WATER_LEVEL - 0.1) return new THREE.Vector3(x, WATER_LEVEL, z);
         if (y > WATER_LEVEL + 0.2) return new THREE.Vector3(x, y, z);
       }
       const fb = anchors[0];
-      return new THREE.Vector3(fb.x, Math.max(WATER_LEVEL + 0.3, groundHeightAt(fb.x, fb.z)), fb.z);
+      return new THREE.Vector3(
+        fb.x,
+        spec.id === 'alligator' ? WATER_LEVEL : Math.max(WATER_LEVEL + 0.3, groundHeightAt(fb.x, fb.z)),
+        fb.z
+      );
     }
 
     for (let attempt = 0; attempt < 42; attempt++) {
@@ -1471,8 +1567,12 @@ export class WildernessSimulation {
     return new THREE.Vector3(rx, Math.max(WATER_LEVEL + 0.3, groundHeightAt(rx, rz)), rz);
   }
 
+  private isAquaticSpecies(spec: SpeciesSpec): boolean {
+    return spec.id === 'alligator' || spec.id === 'mallard_duck' || spec.id === 'canada_goose' || spec.id === 'snow_goose';
+  }
+
   private isDryLand(x: number, z: number): boolean {
-    return !isTrainingBayArea(x, z) && groundHeightAt(x, z) > WATER_LEVEL + 0.32 && !isWaterAt(x, z);
+    return !isTrainingBayArea(x, z) && groundHeightAt(x, z) > WATER_LEVEL + 0.44 && !isWaterAt(x, z);
   }
 
   private pickDryTarget(
@@ -1577,16 +1677,17 @@ export class WildernessSimulation {
         0,
         anchorPos.z + (Math.random() - 0.5) * 14
       );
-      if (!skyFlockOpts && !spec.canSwim && !this.isDryLand(spawn.x, spawn.z)) {
-        this.pickDryTarget(anchorPos.x, anchorPos.z, Math.random() - 0.5, Math.random() - 0.5, 12, spawn);
+      if (!skyFlockOpts && !this.isAquaticSpecies(spec) && !this.isDryLand(spawn.x, spawn.z)) {
+        this.pickDryTarget(anchorPos.x, anchorPos.z, Math.random() - 0.5, Math.random() - 0.5, 16, spawn);
       }
     } else {
       spawn = this.findSpawnPointForHabitat(spec);
     }
 
-    const inWater = !skyFlockOpts && isWaterAt(spawn.x, spawn.z);
+    const isAquatic = this.isAquaticSpecies(spec);
+    const inWater = !skyFlockOpts && isAquatic && isWaterAt(spawn.x, spawn.z);
     const flyAltitude = skyFlockOpts ? skyFlockOpts.altitude : 0;
-    spawn.y = (inWater && spec.canSwim ? WATER_LEVEL : groundHeightAt(spawn.x, spawn.z)) + flyAltitude;
+    spawn.y = (inWater ? WATER_LEVEL : Math.max(WATER_LEVEL + 0.12, groundHeightAt(spawn.x, spawn.z))) + flyAltitude;
 
     rig.root.position.copy(spawn);
     const headingRad = skyFlockOpts
@@ -1606,7 +1707,7 @@ export class WildernessSimulation {
 
     const initialBehavior: AnimalBehaviorState = skyFlockOpts
       ? 'fly'
-      : inWater && spec.canSwim
+      : inWater
       ? 'swim'
       : Math.random() < 0.45
       ? 'eat'
@@ -1724,10 +1825,42 @@ export class WildernessSimulation {
       { id: 'bighorn_sheep', x: 235, z: 225, count: 3 },
       { id: 'mallard_duck', x: 610, z: -140, count: 3 },
       { id: 'canada_goose', x: 590, z: -158, count: 3 },
+      // ===== Golden Savanna (immediately visible near Outpost (960,-110) & Oasis (1085,-165)) =====
+      { id: 'plains_zebra', x: 998, z: -128, count: 5 },
+      { id: 'plains_zebra', x: 1098, z: -135, count: 4 },
+      { id: 'banteng', x: 1038, z: -102, count: 4 },
+      { id: 'banteng', x: 1142, z: -158, count: 3 },
+      { id: 'african_lion', x: 1068, z: -64, count: 2 },
+      { id: 'african_lion', x: 1165, z: -195, count: 2 },
+      { id: 'pronghorn', x: 942, z: -165, count: 3 },
+      // ===== High Alps (immediately visible around Outpost (-610,-860) & Glacial Tarn (-715,-925)) =====
+      { id: 'alpine_ibex', x: -648, z: -892, count: 4 },
+      { id: 'alpine_ibex', x: -755, z: -965, count: 4 },
+      { id: 'himalayan_yak', x: -685, z: -905, count: 4 },
+      { id: 'himalayan_yak', x: -782, z: -1012, count: 3 },
+      { id: 'snow_leopard', x: -718, z: -992, count: 2 },
+      { id: 'snow_leopard', x: -795, z: -1048, count: 2 },
+      { id: 'mountain_goat', x: -662, z: -955, count: 3 },
+      { id: 'golden_eagle', x: -740, z: -940, count: 2 },
+      // ===== Everglades Bayou / Swamp (immediately visible around Outpost (-210,880) & channels) =====
+      { id: 'alligator', x: -255, z: 935, count: 4 },
+      { id: 'alligator', x: -320, z: 1045, count: 4 },
+      { id: 'alligator', x: -395, z: 1098, count: 3 },
+      { id: 'florida_panther', x: -268, z: 978, count: 2 },
+      { id: 'florida_panther', x: -368, z: 1085, count: 2 },
+      { id: 'mallard_duck', x: -295, z: 1015, count: 4 },
+      { id: 'canada_goose', x: -345, z: 1075, count: 3 },
+      // ===== Scenic Drinking Pond Wildlife Visitors =====
+      { id: 'roe_deer', x: -42, z: 24, count: 2 },
+      { id: 'fallow_deer', x: -115, z: -8, count: 2 },
+      { id: 'plains_zebra', x: 975, z: -48, count: 3 },
+      { id: 'banteng', x: 1015, z: -45, count: 2 },
+      { id: 'mallard_duck', x: -48, z: 44, count: 2 },
+      { id: 'mallard_duck', x: -132, z: -22, count: 2 },
     ];
     for (const herd of extraCommonHerds) {
       const spec = SPECIES_MAP[herd.id];
-      const baseY = spec.canSwim && isWaterAt(herd.x, herd.z) ? WATER_LEVEL : groundHeightAt(herd.x, herd.z);
+      const baseY = this.isAquaticSpecies(spec) && isWaterAt(herd.x, herd.z) ? WATER_LEVEL : groundHeightAt(herd.x, herd.z);
       const anchor = new THREE.Vector3(herd.x, baseY, herd.z);
       for (let i = 0; i < herd.count; i++) {
         this.spawnSingleAnimal(spec, anchor);
@@ -2893,6 +3026,15 @@ export class WildernessSimulation {
       }
     }
 
+    for (const c of this.harbour.colliders) {
+      if (nextX + pr > c.minX && nextX - pr < c.maxX && this.playerPos.z + pr > c.minZ && this.playerPos.z - pr < c.maxZ) {
+        blockedX = true;
+      }
+      if (this.playerPos.x + pr > c.minX && this.playerPos.x - pr < c.maxX && nextZ + pr > c.minZ && nextZ - pr < c.maxZ) {
+        blockedZ = true;
+      }
+    }
+
     if (this.inTrainingRange) {
       for (const c of this.trainingRange.colliders) {
         if (nextX + pr > c.minX && nextX - pr < c.maxX && this.playerPos.z + pr > c.minZ && this.playerPos.z - pr < c.maxZ) {
@@ -2931,7 +3073,11 @@ export class WildernessSimulation {
     // Walkable shallow water up to 0.85m depth — only inside real visible water basins
     const WADE_MAX_DEPTH = 0.85;
     const curFloor = groundHeightAt(this.playerPos.x, this.playerPos.z);
-    if (!isOnBridgeAt(nextX, this.playerPos.z) && trainingFloorAt(nextX, this.playerPos.z) === null) {
+    if (
+      !isOnBridgeAt(nextX, this.playerPos.z) &&
+      trainingFloorAt(nextX, this.playerPos.z) === null &&
+      this.harbour.getFloorHeight(nextX, this.playerPos.z) === null
+    ) {
       if (isWaterAt(nextX, this.playerPos.z)) {
         const hx = groundHeightAt(nextX, this.playerPos.z);
         if (hx < WATER_LEVEL - WADE_MAX_DEPTH && hx < curFloor) {
@@ -2940,7 +3086,11 @@ export class WildernessSimulation {
         }
       }
     }
-    if (!isOnBridgeAt(this.playerPos.x, nextZ) && trainingFloorAt(this.playerPos.x, nextZ) === null) {
+    if (
+      !isOnBridgeAt(this.playerPos.x, nextZ) &&
+      trainingFloorAt(this.playerPos.x, nextZ) === null &&
+      this.harbour.getFloorHeight(this.playerPos.x, nextZ) === null
+    ) {
       if (isWaterAt(this.playerPos.x, nextZ)) {
         const hz = groundHeightAt(this.playerPos.x, nextZ);
         if (hz < WATER_LEVEL - WADE_MAX_DEPTH && hz < curFloor) {
@@ -2969,9 +3119,10 @@ export class WildernessSimulation {
     this.playerVel.y -= 17.5 * dt;
     this.playerPos.y += this.playerVel.y * dt;
 
-    // Bridge height check over Mossbrook River & Outpost/Range timber platforms (true terrain floor allows shallow wading)
+    // Bridge height check over Mossbrook River & Harbour/Outpost/Range timber platforms
     const bridgeDeckY = getBridgeDeckYAt(this.playerPos.x, this.playerPos.z);
     const lodgeFloor = this.lodge.getFloorHeight(this.playerPos.x, this.playerPos.z);
+    const harbourFloor = this.harbour.getFloorHeight(this.playerPos.x, this.playerPos.z);
     const rangeFloor = trainingFloorAt(this.playerPos.x, this.playerPos.z);
     let outpostFloor: number | null = null;
     for (const opf of this.world.outpostFloors) {
@@ -2985,21 +3136,38 @@ export class WildernessSimulation {
         break;
       }
     }
+    const terrainSolidY = (() => {
+      const px = this.playerPos.x;
+      const pz = this.playerPos.z;
+      const r0 = this.world.sampleRenderedTerrainY(px, pz);
+      const rN = this.world.sampleRenderedTerrainY(px, pz - 0.42);
+      const rS = this.world.sampleRenderedTerrainY(px, pz + 0.42);
+      const rE = this.world.sampleRenderedTerrainY(px + 0.42, pz);
+      const rW = this.world.sampleRenderedTerrainY(px - 0.42, pz);
+      return Math.max(groundHeightAt(px, pz), r0, (r0 + Math.max(rN, rS, rE, rW)) * 0.5);
+    })();
     const groundY =
       lodgeFloor !== null
         ? lodgeFloor
+        : harbourFloor !== null
+        ? harbourFloor
         : rangeFloor !== null
         ? rangeFloor
         : outpostFloor !== null
         ? outpostFloor
         : bridgeDeckY !== null
         ? bridgeDeckY
-        : groundHeightAt(this.playerPos.x, this.playerPos.z);
+        : terrainSolidY;
 
     const eyeH = this.isCrouching ? 1.05 : 1.68;
     const targetEyeY = groundY + eyeH;
-    if (this.playerPos.y <= targetEyeY) {
-      this.playerPos.y = THREE.MathUtils.lerp(this.playerPos.y, targetEyeY, 1 - Math.exp(-16 * dt));
+    // Hard floor clamp guarantees camera can never lag below a steep rising alpine slope!
+    if (this.playerPos.y < targetEyeY - 0.14) {
+      this.playerPos.y = targetEyeY - 0.14;
+      this.playerVel.y = 0;
+      this.isGrounded = true;
+    } else if (this.playerPos.y <= targetEyeY) {
+      this.playerPos.y = THREE.MathUtils.lerp(this.playerPos.y, targetEyeY, 1 - Math.exp(-18 * dt));
       this.playerVel.y = 0;
       this.isGrounded = true;
     }
@@ -3011,7 +3179,7 @@ export class WildernessSimulation {
     if (this.stepDistAccum > stepSpacing && this.isGrounded) {
       this.stepDistAccum = 0;
       const surf =
-        lodgeFloor !== null || outpostFloor !== null
+        lodgeFloor !== null || outpostFloor !== null || harbourFloor !== null
           ? 'wood'
           : groundY < WATER_LEVEL - 0.04
           ? 'water'
@@ -3057,17 +3225,22 @@ export class WildernessSimulation {
   private updateAnimals(dt: number) {
     this._frameTick++;
 
-    // Periodic distant wildlife calls so players can track game by ear across the reserve
+    // Periodic distant wildlife calls (zero-alloc scan)
     this.ambientCallTimer -= dt;
     if (this.ambientCallTimer <= 0) {
       this.ambientCallTimer = 6.2 + Math.random() * 5.0;
-      const nearby = this.animals.filter((a) => {
-        if (a.health <= 0 || a.alertState === 'spooked') return false;
-        const d = a.pos.distanceTo(this.playerPos);
-        return d > 18 && d < 160;
-      });
-      if (nearby.length > 0) {
-        const pick = nearby[Math.floor(Math.random() * nearby.length)];
+      let pick: AnimalInstance | null = null;
+      let seen = 0;
+      for (let i = 0; i < this.animals.length; i++) {
+        const cand = this.animals[i];
+        if (cand.health <= 0 || cand.alertState === 'spooked' || cand.harvested) continue;
+        const d = cand.pos.distanceTo(this.playerPos);
+        if (d > 18 && d < 160) {
+          seen++;
+          if (Math.random() < 1 / seen) pick = cand;
+        }
+      }
+      if (pick) {
         audioEngine.playDistantAnimalCall(pick.spec.id, pick.pos.distanceTo(this.playerPos));
       }
     }
@@ -3083,6 +3256,10 @@ export class WildernessSimulation {
       this.savedState.settings.shadowQuality !== 'off' &&
       this.savedState.settings.quality !== 'low';
     this._dirFwd.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    // Build exact camera FOV frustum once per frame (zero allocations) for smart animal culling
+    this.camera.updateMatrixWorld();
+    this._projScreenMatrix.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    this._camFrustum.setFromProjectionMatrix(this._projScreenMatrix);
 
     // Advance cohesive V-formation sky flocks slowly overhead unless spooked by a gunshot
     for (const fl of this.skyFlocks) {
@@ -3159,8 +3336,11 @@ export class WildernessSimulation {
         }
 
         const dDead = a.pos.distanceTo(this.playerPos);
-        a.rig.root.visible = dDead < drawLimit;
-        a.rig.setCastShadow(shadowsEnabled && dDead < 32);
+        this._cullSphere.center.set(a.pos.x, a.pos.y + 0.65, a.pos.z);
+        this._cullSphere.radius = 2.6;
+        const deadInFov = dDead < drawLimit && (dDead < 2.8 || this._camFrustum.intersectsSphere(this._cullSphere));
+        a.rig.root.visible = deadInFov;
+        a.rig.setCastShadow(shadowsEnabled && deadInFov && dDead < 32);
         continue;
       }
 
@@ -3276,18 +3456,57 @@ export class WildernessSimulation {
           a.suspicion = 0.1;
         }
         const roll = Math.random();
-        if (a.spec.category === 'bird' && a.spec.canSwim && isWaterAt(a.pos.x, a.pos.z)) {
-          a.behavior = roll < 0.65 ? 'swim' : 'idle';
+        const isAquatic = this.isAquaticSpecies(a.spec);
+        if (isAquatic && isWaterAt(a.pos.x, a.pos.z)) {
+          a.behavior = roll < (a.spec.id === 'alligator' ? 0.78 : 0.65) ? 'swim' : 'idle';
           a.stateTimer = 5 + Math.random() * 6;
           a.targetPos.set(
             a.homePos.x + (Math.random() - 0.5) * 32,
             WATER_LEVEL,
             a.homePos.z + (Math.random() - 0.5) * 32
           );
-        } else if (roll < 0.36) {
+        } else if (roll < 0.32 && a.spec.category !== 'bird' && a.spec.id !== 'alligator') {
+          // Walk to the nearest small scenic pond / oasis / tarn shoreline to drink!
+          let bestPond = null as (typeof DRINKING_PONDS)[number] | null;
+          let bestDist = 145;
+          for (let pi = 0; pi < DRINKING_PONDS.length; pi++) {
+            const pond = DRINKING_PONDS[pi];
+            const pd = Math.hypot(a.pos.x - pond.cx, a.pos.z - pond.cz);
+            if (pd < bestDist) {
+              bestDist = pd;
+              bestPond = pond;
+            }
+          }
+          if (bestPond) {
+            const ang = Math.atan2(a.pos.z - bestPond.cz, a.pos.x - bestPond.cx) + (Math.random() - 0.5) * 0.6;
+            const bankR = bestPond.radius * 0.96 + 2.2;
+            const bx = bestPond.cx + Math.cos(ang) * (bankR / bestPond.sx);
+            const bz = bestPond.cz + Math.sin(ang) * (bankR / bestPond.sz);
+            if (this.isDryLand(bx, bz)) {
+              a.targetPos.set(bx, groundHeightAt(bx, bz), bz);
+              a.washTargetPos = new THREE.Vector3(bestPond.cx, WATER_LEVEL, bestPond.cz);
+              a.behavior = 'walk';
+              a.stateTimer = 14;
+            } else {
+              a.behavior = 'eat';
+              a.stateTimer = 4 + Math.random() * 5;
+            }
+          } else {
+            a.behavior = 'walk';
+            a.stateTimer = 5 + Math.random() * 7;
+            this.pickDryTarget(
+              a.homePos.x,
+              a.homePos.z,
+              Math.random() - 0.5,
+              Math.random() - 0.5,
+              14 + Math.random() * 24,
+              a.targetPos
+            );
+          }
+        } else if (roll < 0.56) {
           a.behavior = 'walk';
           a.stateTimer = 5 + Math.random() * 7;
-          if (!a.spec.canSwim) {
+          if (!isAquatic) {
             this.pickDryTarget(
               a.homePos.x,
               a.homePos.z,
@@ -3303,16 +3522,16 @@ export class WildernessSimulation {
               THREE.MathUtils.clamp(a.homePos.z + (Math.random() - 0.5) * 58, -PLAYABLE_RADIUS + 20, PLAYABLE_RADIUS - 20)
             );
           }
-        } else if (roll < 0.65) {
+        } else if (roll < 0.72) {
           a.behavior = 'eat';
           a.stateTimer = 4 + Math.random() * 6;
           if (Math.random() < 0.25) {
             this.createTrackEvidence('feeding', a.spec.id, a.gender, a.id, a.pos.x, a.pos.z, a.headingRad);
           }
-        } else if (roll < 0.8) {
+        } else if (roll < 0.83) {
           a.behavior = 'groom';
           a.stateTimer = 3.5 + Math.random() * 4;
-        } else if (roll < 0.9) {
+        } else if (roll < 0.91) {
           a.behavior = 'sleep';
           a.stateTimer = 6 + Math.random() * 8;
           this.createTrackEvidence('resting', a.spec.id, a.gender, a.id, a.pos.x, a.pos.z, a.headingRad);
@@ -3346,10 +3565,11 @@ export class WildernessSimulation {
           while (diff < -Math.PI) diff += Math.PI * 2;
           a.headingRad += diff * Math.min(1, dt * (a.skyPatrol ? 3.2 : 4.5));
 
-          // Smart lookahead water avoidance so deer/boar/fox/wolves steer cleanly around lakes & rivers
-          if (a.behavior !== 'fly' && !a.spec.canSwim) {
-            const lookNear = Math.max(1.8, speed * dt * 3.5);
-            const lookFar = Math.max(5.5, speed * 1.1);
+          const isAquaticMove = this.isAquaticSpecies(a.spec);
+          // Smart lookahead water avoidance so ALL terrestrial animals steer cleanly around lakes, ponds & rivers
+          if (a.behavior !== 'fly' && !isAquaticMove) {
+            const lookNear = Math.max(2.4, speed * dt * 4.5);
+            const lookFar = Math.max(7.0, speed * 1.4);
             const nearX = a.pos.x + Math.sin(a.headingRad) * lookNear;
             const nearZ = a.pos.z + Math.cos(a.headingRad) * lookNear;
             const farX = a.pos.x + Math.sin(a.headingRad) * lookFar;
@@ -3381,18 +3601,18 @@ export class WildernessSimulation {
           const nx = a.pos.x + Math.sin(a.headingRad) * moveStep;
           const nz = a.pos.z + Math.cos(a.headingRad) * moveStep;
 
-          if (a.behavior === 'fly' || a.spec.canSwim || this.isDryLand(nx, nz)) {
+          if (a.behavior === 'fly' || isAquaticMove || this.isDryLand(nx, nz)) {
             a.pos.x = THREE.MathUtils.clamp(nx, -PLAYABLE_RADIUS + 15, PLAYABLE_RADIUS - 15);
             a.pos.z = THREE.MathUtils.clamp(nz, -PLAYABLE_RADIUS + 15, PLAYABLE_RADIUS - 15);
           } else {
-            // Hard safety backup if right against a steep shoreline
+            // Hard safety backup: never step onto water/wet banks; turn directly inland!
             a.headingRad += Math.PI * 0.72;
             this.pickDryTarget(
               a.pos.x,
               a.pos.z,
               Math.sin(a.headingRad),
               Math.cos(a.headingRad),
-              26,
+              28,
               a.targetPos
             );
           }
@@ -3402,6 +3622,12 @@ export class WildernessSimulation {
             a.flyAltitude = 0;
             a.alertState = 'calm';
           }
+        } else if (a.washTargetPos) {
+          // Arrived at the water's edge: turn cleanly to face the pond and lower head to drink!
+          a.headingRad = Math.atan2(a.washTargetPos.x - a.pos.x, a.washTargetPos.z - a.pos.z);
+          a.behavior = 'drink';
+          a.stateTimer = 7.5 + Math.random() * 4.5;
+          a.washTargetPos = null;
         } else {
           a.stateTimer = 0;
         }
@@ -3423,36 +3649,65 @@ export class WildernessSimulation {
         a.flyAltitude = Math.max(0, a.flyAltitude - dt * 6);
       }
 
-      const gy = groundHeightAt(a.pos.x, a.pos.z);
-      a.pos.y = (isWaterAt(a.pos.x, a.pos.z) && a.spec.canSwim && !a.skyPatrol ? WATER_LEVEL : gy) + a.flyAltitude;
+      const isAquaticNow = this.isAquaticSpecies(a.spec);
+      let isWetHere = isWaterAt(a.pos.x, a.pos.z);
+      // Emergency shore rescue: if a land animal ever gets pushed onto water, pull it smoothly onto nearest dry shore
+      if (!isAquaticNow && a.behavior !== 'fly' && (isWetHere || groundHeightAt(a.pos.x, a.pos.z) <= WATER_LEVEL + 0.12)) {
+        const drySpot = this.findNearestReachableShore(a.pos.x, a.pos.z);
+        if (drySpot) {
+          const sx = drySpot.x - a.pos.x;
+          const sz = drySpot.z - a.pos.z;
+          const sd = Math.hypot(sx, sz) || 1;
+          a.pos.x += (sx / sd) * Math.min(sd, 6.0 * dt);
+          a.pos.z += (sz / sd) * Math.min(sd, 6.0 * dt);
+          a.headingRad = Math.atan2(sx, sz);
+          isWetHere = isWaterAt(a.pos.x, a.pos.z);
+        }
+      }
+
+      const gy = this.world.sampleRenderedTerrainY(a.pos.x, a.pos.z);
+      a.pos.y = (isAquaticNow && isWetHere && !a.skyPatrol ? WATER_LEVEL : Math.max(WATER_LEVEL + 0.08, gy)) + a.flyAltitude;
 
       a.rig.root.position.copy(a.pos);
       a.rig.root.rotation.set(0, a.headingRad, 0);
 
-      // Smart GPU/CPU culling: hide animals past view limit or well behind camera, & disable distant shadow casters
-      const dirDot =
-        ((a.pos.x - this.playerPos.x) * this._dirFwd.x + (a.pos.z - this.playerPos.z) * this._dirFwd.z) /
-        Math.max(1, distToPlayer);
-      const isVisibleToCam = distToPlayer < drawLimit && (distToPlayer < 45 || dirDot > -0.35);
+      // Smart FOV Frustum Culling: hide animals when outside camera FOV (AI/simulation keeps running!)
+      let isVisibleToCam = distToPlayer < drawLimit;
+      if (isVisibleToCam && distToPlayer >= 2.8) {
+        this._cullSphere.center.set(a.pos.x, a.pos.y + (a.spec.category === 'bird' ? 0.35 : 0.95), a.pos.z);
+        this._cullSphere.radius =
+          a.spec.id === 'moose' || a.spec.id === 'elk' || a.spec.id === 'bison' || a.spec.id === 'alligator' ? 3.4 : 2.3;
+        isVisibleToCam = this._camFrustum.intersectsSphere(this._cullSphere);
+      }
       a.rig.root.visible = isVisibleToCam;
-      a.rig.setCastShadow(shadowsEnabled && isVisibleToCam && distToPlayer < 36);
+      a.rig.setCastShadow(shadowsEnabled && isVisibleToCam && distToPlayer < 32);
 
-      a.shadowPlane.position.set(a.pos.x, gy + 0.04, a.pos.z);
-      a.shadowPlane.visible = isVisibleToCam && a.flyAltitude < 8 && distToPlayer < 95;
+      a.shadowPlane.position.set(a.pos.x, gy + 0.05, a.pos.z);
+      a.shadowPlane.visible = isVisibleToCam && a.flyAltitude < 8 && distToPlayer < 80;
 
-      // Distance-based skeletal animation LOD for higher FPS without sacrificing foreground fluidity
+      // Skip skeletal animation math completely while animal is outside your FOV!
       if (!isVisibleToCam) continue;
-      const isFar = distToPlayer > 38 && a.hits.length === 0 && a.alertState === 'calm';
-      const isVeryFar = distToPlayer > 78;
+      const isFar = distToPlayer > 32 && a.hits.length === 0 && a.alertState === 'calm';
+      const isVeryFar = distToPlayer > 68;
       const shouldAnimate =
-        !isFar || (isVeryFar ? (this._frameTick + idx) % 4 === 0 : (this._frameTick + idx) % 2 === 0);
+        !isFar || (isVeryFar ? (this._frameTick + idx) % 6 === 0 : (this._frameTick + idx) % 2 === 0);
 
       if (shouldAnimate) {
         const animDt = isVeryFar ? dt * 4 : isFar ? dt * 2 : dt;
         const headLookYaw =
-          a.behavior === 'alert' ? Math.sin(a.animPhase * 1.4) * 0.35 : Math.sin(a.animPhase * 0.6) * 0.15;
+          a.behavior === 'alert'
+            ? Math.sin(a.animPhase * 1.45) * 0.42
+            : a.behavior === 'idle'
+            ? Math.sin(a.animPhase * 0.48) * 0.32 + Math.sin(a.animPhase * 1.15) * 0.08
+            : Math.sin(a.animPhase * 0.6) * 0.16;
+        const headLookPitch =
+          a.behavior === 'alert'
+            ? Math.sin(a.animPhase * 0.9) * 0.06
+            : a.behavior === 'idle'
+            ? Math.sin(a.animPhase * 0.36 + 0.7) * 0.08
+            : 0;
         const isWounded = a.hits.length > 0;
-        a.rig.applyAnimation(a.behavior, a.animPhase, animDt, headLookYaw, 0, isWounded);
+        a.rig.applyAnimation(a.behavior, a.animPhase, animDt, headLookYaw, headLookPitch, isWounded);
       }
     }
   }
@@ -3561,6 +3816,17 @@ export class WildernessSimulation {
           this.currentInteractAction = () => {
             if (t.type === 'shop') this.callbacks.onOpenShop();
             else if (t.type === 'sleep') this.callbacks.onSleepAdvance();
+          };
+        }
+      }
+      for (const t of this.harbour.interactTargets) {
+        const d = t.position.distanceTo(this.playerPos);
+        if (d < bestDist) {
+          bestDist = d;
+          this.currentInteractPrompt = `[E] ${t.label}`;
+          this.currentInteractAction = () => {
+            if (this.callbacks.onOpenVehicleShop) this.callbacks.onOpenVehicleShop();
+            else this.callbacks.onOpenShop();
           };
         }
       }
@@ -3782,9 +4048,9 @@ export class WildernessSimulation {
         lookZ
       );
 
-      // Emit HUD snapshot & Co-Op player sync at ~15Hz
+      // Emit HUD snapshot & Co-Op player sync at ~10.5Hz to keep React reconciliation off hot frames
       this._hudTimer += dt;
-      if (this._hudTimer >= 0.065) {
+      if (this._hudTimer >= 0.095) {
         this._hudTimer = 0;
         this.emitHudSnapshot(insideLodge);
         this.callbacks.onEmitPlayerState?.({
@@ -3810,36 +4076,38 @@ export class WildernessSimulation {
         });
       }
 
-      // Steady dynamic resolution scaling with cooldown avoids repeated WebGL backbuffer realloc stutters
+      // Gentle dynamic resolution scaling with long cooldown avoids blurry downscaling and backbuffer realloc stutters
       if (!this.isSoftwareGl) {
         const frameMs = dt * 1000;
-        this._avgFrameMs = this._avgFrameMs * 0.94 + frameMs * 0.06;
+        this._avgFrameMs = this._avgFrameMs * 0.96 + frameMs * 0.04;
         this._dprCooldown = Math.max(0, this._dprCooldown - dt);
         if (this._dprCooldown <= 0) {
           let nextScale = this._dynResScale;
-          if (this._avgFrameMs > 28 && this._dynResScale > 0.78) {
-            nextScale = Math.max(0.78, this._dynResScale - 0.08);
-          } else if (this._avgFrameMs < 12 && this._dynResScale < 1.0) {
-            nextScale = Math.min(1.0, this._dynResScale + 0.05);
+          if (this._avgFrameMs > 32 && this._dynResScale > 0.92) {
+            nextScale = Math.max(0.92, this._dynResScale - 0.04);
+          } else if (this._avgFrameMs < 18 && this._dynResScale < 1.0) {
+            nextScale = Math.min(1.0, this._dynResScale + 0.04);
           }
           if (nextScale !== this._dynResScale) {
             this._dynResScale = nextScale;
+            const userScale = this.savedState.settings.resolutionScale || 1.0;
             const baseDpr = Math.min(window.devicePixelRatio || 1, this.deviceProfile.maxDpr);
-            const targetDpr = Math.max(0.75, baseDpr * this._dynResScale);
+            const scaledBase = Math.max(0.65, Math.min(this.deviceProfile.maxDpr, baseDpr * userScale));
+            const targetDpr = Math.max(Math.min(1.0, scaledBase), scaledBase * this._dynResScale);
             if (Math.abs(targetDpr - this._lastAppliedDpr) > 0.05) {
               this._lastAppliedDpr = targetDpr;
               this.renderer.setPixelRatio(targetDpr);
-              this._dprCooldown = 4.0;
+              this._dprCooldown = 8.0;
             }
           }
         }
       }
 
-      // Dirty-aware shadow cadence: update every 6th active frame or when player moves > 3m
+      // Smooth shadow cadence: update every 60th active frame or when player moves > 16m to eliminate micro-hitches
       if (this.renderer.shadowMap.enabled) {
         const dxS = this.playerPos.x - this._lastShadowX;
         const dzS = this.playerPos.z - this._lastShadowZ;
-        if (dxS * dxS + dzS * dzS > 9.0 || this._shadowFrameCount++ % 6 === 0) {
+        if (dxS * dxS + dzS * dzS > 256.0 || this._shadowFrameCount++ % 60 === 0) {
           this._lastShadowX = this.playerPos.x;
           this._lastShadowZ = this.playerPos.z;
           this.renderer.shadowMap.needsUpdate = true;
@@ -4015,6 +4283,7 @@ export class WildernessSimulation {
       (tr.mesh.material as THREE.Material).dispose();
     }
     this.remoteTracers = [];
+    this.harbour.dispose();
     this.trainingRange.dispose();
     this.world.dispose();
     this.textures.dispose();

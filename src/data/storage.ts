@@ -16,7 +16,7 @@ export const DEFAULT_SETTINGS: GraphicsSettings = _initProfile.isLowEnd
       waterQuality: 'reflective',
       atmosphericLighting: 'enhanced',
       anisotropy: 4,
-      drawDistance: 145,
+      drawDistance: 240,
       fov: 74,
       mouseSensitivity: 1.0,
       adsSensitivity: 0.65,
@@ -33,7 +33,7 @@ export const DEFAULT_SETTINGS: GraphicsSettings = _initProfile.isLowEnd
       waterQuality: 'reflective',
       atmosphericLighting: 'enhanced',
       anisotropy: 8,
-      drawDistance: 190,
+      drawDistance: 360,
       fov: 74,
       mouseSensitivity: 1.0,
       adsSensitivity: 0.65,
@@ -112,7 +112,7 @@ export function loadSavedGame(): SavedGameState | null {
     const mergedSettings: GraphicsSettings = {
       ...def.settings,
       ...(parsed.settings || {}),
-      drawDistance: Math.max(90, Math.min(280, parsed.settings?.drawDistance ?? def.settings.drawDistance)),
+      drawDistance: Math.max(90, Math.min(480, parsed.settings?.drawDistance ?? def.settings.drawDistance)),
     };
     return {
       ...def,

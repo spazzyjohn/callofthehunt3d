@@ -254,49 +254,123 @@ export function buildHeldToolMesh(toolKey: string): THREE.Group {
   });
 
   if (key.includes('bow')) {
-    const riserMat = makeGlossMat('#292d2a', 0.42, 0.55);
-    const limbMat = makeMat('#4f3f2a', 0.58, 0.1);
-    const camMat = makeGlossMat('#b08d38', 0.28, 0.85);
+    const riserMat = makeGlossMat('#2e3430', 0.34, 0.72);
+    const limbMat = makeMat('#1d2023', 0.45, 0.32);
+    const camMat = makeGlossMat('#b0893a', 0.26, 0.88);
     const stringMat = makeMat('#e5e0d5', 0.65, 0.0);
+    const accentMat = makeMat('#ea580c', 0.55, 0.0);
 
-    const riser = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.44, 0.055), riserMat);
-    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, 0.12, 10), makeMat('#47301d', 0.8));
-    grip.position.set(0, -0.02, 0.018);
+    const rShape = new THREE.Shape();
+    rShape.moveTo(-0.024, -0.26);
+    rShape.quadraticCurveTo(0.015, -0.12, 0.018, 0.0);
+    rShape.quadraticCurveTo(0.015, 0.12, -0.024, 0.26);
+    rShape.lineTo(-0.056, 0.242);
+    rShape.quadraticCurveTo(-0.026, 0.1, -0.028, 0);
+    rShape.quadraticCurveTo(-0.026, -0.1, -0.056, -0.242);
+    rShape.closePath();
+    const h1 = new THREE.Path();
+    h1.moveTo(-0.012, 0.08);
+    h1.lineTo(-0.032, 0.085);
+    h1.lineTo(-0.034, 0.165);
+    h1.lineTo(-0.014, 0.16);
+    h1.closePath();
+    const h2 = new THREE.Path();
+    h2.moveTo(-0.012, -0.08);
+    h2.lineTo(-0.032, -0.085);
+    h2.lineTo(-0.034, -0.165);
+    h2.lineTo(-0.014, -0.16);
+    h2.closePath();
+    rShape.holes.push(h1, h2);
+    const rGeo = new THREE.ExtrudeGeometry(rShape, {
+      depth: 0.026,
+      bevelEnabled: true,
+      bevelThickness: 0.003,
+      bevelSize: 0.002,
+      bevelSegments: 2,
+    });
+    rGeo.translate(0, 0, -0.013);
+    rGeo.rotateY(Math.PI / 2);
+    const riser = new THREE.Mesh(rGeo, riserMat);
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, 0.115, 14), makeMat('#47301d', 0.8));
+    grip.scale.set(0.85, 1, 1.35);
+    grip.position.set(0, -0.02, 0.005);
 
-    const topLimb = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.34, 0.016), limbMat);
-    topLimb.position.set(0, 0.34, -0.08);
-    topLimb.rotation.x = -0.44;
-    const botLimb = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.34, 0.016), limbMat);
-    botLimb.position.set(0, -0.34, -0.08);
-    botLimb.rotation.x = 0.44;
+    const buildLimbPair = (sign: 1 | -1) => {
+      const lg = new THREE.Group();
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0.245 * sign, -0.04),
+        new THREE.Vector3(0, 0.34 * sign, -0.105),
+        new THREE.Vector3(0, 0.43 * sign, -0.155),
+      ]);
+      const bladeGeo = new THREE.TubeGeometry(curve, 14, 0.0085, 8, false);
+      for (const sx of [-0.015, 0.015]) {
+        const b = new THREE.Mesh(bladeGeo, limbMat);
+        b.position.x = sx;
+        lg.add(b);
+      }
+      const pocket = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.032, 0.05), camMat);
+      pocket.position.set(0, 0.25 * sign, -0.042);
+      pocket.rotation.x = 0.35 * sign;
+      lg.add(pocket);
+      return lg;
+    };
+    const topLimb = buildLimbPair(1);
+    const botLimb = buildLimbPair(-1);
 
-    const topCam = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.014, 16), camMat);
-    topCam.rotation.z = Math.PI / 2;
-    topCam.position.set(0, 0.48, -0.15);
-    const botCam = topCam.clone();
-    botCam.position.set(0, -0.48, -0.15);
+    const buildCam = (sign: 1 | -1) => {
+      const cg = new THREE.Group();
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.006, 8, 22), camMat);
+      rim.rotation.y = Math.PI / 2;
+      rim.scale.set(1.2, 0.94, 1);
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.026, 12), darkMetal);
+      hub.rotation.z = Math.PI / 2;
+      cg.add(rim, hub);
+      for (let s = 0; s < 5; s++) {
+        const a = (s / 5) * Math.PI * 2;
+        const sp = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.038, 0.005), camMat);
+        sp.position.set(0, Math.sin(a) * 0.02, Math.cos(a) * 0.022);
+        sp.rotation.x = -a;
+        cg.add(sp);
+      }
+      cg.position.set(0, 0.43 * sign, -0.155);
+      return cg;
+    };
+    const topCam = buildCam(1);
+    const botCam = buildCam(-1);
 
-    const bowStr = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, 0.96, 6), stringMat);
-    bowStr.position.set(0, 0, -0.19);
+    const bowStr = new THREE.Mesh(new THREE.CylinderGeometry(0.0028, 0.0028, 0.86, 6), stringMat);
+    bowStr.position.set(0, 0, -0.195);
+    const bussCable = new THREE.Mesh(new THREE.CylinderGeometry(0.002, 0.002, 0.84, 6), darkMetal);
+    bussCable.position.set(0.016, 0, -0.165);
 
-    const stabilizer = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.22, 10), darkMetal);
+    const stabilizer = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.012, 0.24, 12), darkMetal);
     stabilizer.rotation.x = Math.PI / 2;
-    stabilizer.position.set(0, -0.13, 0.12);
+    stabilizer.position.set(0, -0.13, 0.14);
+    const damper = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.03, 14), makeMat('#18191b', 0.85));
+    damper.rotation.x = Math.PI / 2;
+    damper.position.set(0, -0.13, 0.265);
 
-    const sight = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.005, 8, 16), darkMetal);
-    sight.position.set(-0.04, 0.08, -0.02);
+    const sight = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.028, 18, 1, true), darkMetal);
+    sight.rotation.x = Math.PI / 2;
+    sight.position.set(-0.045, 0.08, 0.04);
+    const sightRing = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.004, 8, 20), accentMat);
+    sightRing.position.set(-0.045, 0.08, 0.028);
 
-    // Nocked hunting arrow
-    const arrow = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.72, 8), darkMetal);
+    // Nocked hunting arrow with 3 vanes & broadhead
+    const arrow = new THREE.Mesh(new THREE.CylinderGeometry(0.0046, 0.0046, 0.72, 10), darkMetal);
     arrow.rotation.x = Math.PI / 2;
-    arrow.position.set(0.01, 0.04, 0.14);
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.045, 4), steelMat);
+    arrow.position.set(0.018, 0.035, 0.155);
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.048, 6), steelMat);
     tip.rotation.x = Math.PI / 2;
-    tip.position.set(0.01, 0.04, 0.51);
-    const fletch = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.036, 0.075), makeMat('#ea580c', 0.65));
-    fletch.position.set(0.01, 0.04, -0.14);
-
-    g.add(riser, grip, topLimb, botLimb, topCam, botCam, bowStr, stabilizer, sight, arrow, tip, fletch);
+    tip.position.set(0.018, 0.035, 0.525);
+    g.add(riser, grip, topLimb, botLimb, topCam, botCam, bowStr, bussCable, stabilizer, damper, sight, sightRing, arrow, tip);
+    for (let bi = 0; bi < 3; bi++) {
+      const ba = (bi / 3) * Math.PI * 2;
+      const fletch = new THREE.Mesh(new THREE.BoxGeometry(0.003, 0.026, 0.068), bi === 0 ? accentMat : makeMat('#65a30d', 0.65));
+      fletch.position.set(0.018 + Math.sin(ba) * 0.013, 0.035 + Math.cos(ba) * 0.013, -0.145);
+      fletch.rotation.z = -ba;
+      g.add(fletch);
+    }
     g.rotation.y = Math.PI; // orient arrow forward along -Z
     return g;
   }

@@ -48,9 +48,9 @@ export function detectDeviceProfile(isSoftwareGl: boolean): DeviceProfile {
     isLowMemory,
     isLowEnd,
     isSoftwareGl,
-    maxDpr: isSoftwareGl ? 1.0 : isLowEnd ? 1.0 : isMobile ? 1.2 : 1.5,
+    maxDpr: isSoftwareGl ? 1.0 : isLowEnd ? 1.0 : isMobile ? 1.15 : 1.25,
     textureScale: isLowEnd ? 0.5 : isMobile ? 0.75 : 1.0,
-    terrainSegs: isLowEnd ? 180 : isMobile ? 240 : 320,
+    terrainSegs: isLowEnd ? 128 : isMobile ? 168 : 210,
     waterSegs: isLowEnd ? 48 : isMobile ? 64 : 88,
     recommendedDrawDist: isLowEnd ? 115 : isMobile ? 145 : 195,
   };

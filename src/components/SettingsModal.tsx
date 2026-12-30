@@ -279,7 +279,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <input
                 type="range"
                 min={90}
-                max={280}
+                max={480}
                 step={10}
                 value={settings.drawDistance}
                 onChange={(e) => onUpdate({ ...settings, drawDistance: Number(e.target.value) })}
